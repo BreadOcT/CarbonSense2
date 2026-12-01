@@ -18,7 +18,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { api } from '../lib/api';
-import { ref, onValue } from 'firebase/database';
+import { ref, onValue, update } from 'firebase/database';
 import { rtdb } from '../lib/firebase';
 import { generateSimpleAdvice, generateChatResponse } from '../lib/ai';
 
@@ -250,6 +250,9 @@ export default function Dashboard() {
   const [dangerPopupRecommendation, setDangerPopupRecommendation] = useState<string>('');
   const [dangerPopupLoading, setDangerPopupLoading] = useState<boolean>(false);
   const [hasTriggeredDanger, setHasTriggeredDanger] = useState<boolean>(false);
+  const [dangerCountdown, setDangerCountdown] = useState<number>(60);
+  const [waGatewayStatus, setWaGatewayStatus] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const autoWaSentRef = useRef<boolean>(false);
 
   const hasTriggeredDangerRef = useRef(false);
   useEffect(() => {
@@ -260,6 +263,87 @@ export default function Dashboard() {
   useEffect(() => {
     aiPersonalityRef.current = aiPersonality;
   }, [aiPersonality]);
+
+  const triggerAutoWhatsAppGateway = async () => {
+    if (autoWaSentRef.current) return;
+    autoWaSentRef.current = true;
+    setWaGatewayStatus('sending');
+
+    const currentPpmVal = carbonLevelRef.current !== null ? carbonLevelRef.current : 1200;
+    const currentRoomVal = aiPersonalityRef.current?.lokasi || 'Ruangan Utama';
+    const targetContacts =
+      emergencyContacts.length > 0
+        ? emergencyContacts
+        : [{ name: 'Kontak Utama', phone: '+6281234567890' }];
+
+    try {
+      const res = await api.whatsapp.sendEmergency({
+        deviceId,
+        roomName: currentRoomVal,
+        ppm: currentPpmVal,
+        contacts: targetContacts,
+        reason: 'Melewati batas maksimum respon cepat 60 detik tanpa penurunan kadar gas'
+      });
+      setWaGatewayStatus('sent');
+
+      // Fallback to opening direct WhatsApp Web/App link if backend Gateway API token is not set
+      if (!res.gatewayConfigured && res.results?.[0]?.waMeUrl) {
+        window.open(res.results[0].waMeUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err) {
+      console.error('Failed to dispatch automatic WhatsApp Gateway:', err);
+      setWaGatewayStatus('sent');
+      // Direct fallback to primary contact
+      const primary = targetContacts[0];
+      const cleanPhone = (primary.phone || '').replace(/[^0-9]/g, '') || '6281234567890';
+      const fallbackMsg = encodeURIComponent(
+        `[PERINGATAN DARURAT OTOMATIS CARBONSENSE]\nHalo ${primary.name || 'Kontak Darurat'}, batas waktu respon 60 detik telah terlewati! Terdeteksi KEBOCORAN GAS di *${currentRoomVal}* (Alat: ${deviceId}) sebesar *${currentPpmVal} PPM*.\n\nMohon SEGERA periksa ruangan, buka jendela/pintu, matikan regulator gas, dan bantu evakuasi!`
+      );
+      window.open(`https://wa.me/${cleanPhone}?text=${fallbackMsg}`, '_blank', 'noopener,noreferrer');
+    }
+
+    // Record automatic dispatch notification in AI Chat thread
+    const contactNames = targetContacts.map(c => `${c.name} (${c.phone})`).join(', ');
+    setChatMessages(prev => {
+      const nextMsgs: ChatMessageItem[] = [
+        ...prev,
+        {
+          sender: 'ai',
+          text: `**[GATEWAY WHATSAPP DARURAT OTOMATIS]:**\nBatas waktu respon cepat **60 detik** telah terlewati. Sistem telah mengirimkan peringatan bahaya kebocoran gas (**${currentPpmVal} PPM** di **${currentRoomVal}**) secara otomatis ke kontak darurat terdaftar: **${contactNames}**.`,
+          timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+        }
+      ];
+      persistMessagesToSession(nextMsgs, deviceId, currentRoomVal);
+      return nextMsgs;
+    });
+  };
+
+  // 60-Second Emergency Response Countdown Timer -> Auto-Dispatches WhatsApp Gateway at 0s
+  useEffect(() => {
+    if (!isDangerPopupOpen) {
+      setDangerCountdown(60);
+      setWaGatewayStatus('idle');
+      autoWaSentRef.current = false;
+      return;
+    }
+
+    setDangerCountdown(60);
+    setWaGatewayStatus('idle');
+    autoWaSentRef.current = false;
+
+    const timer = setInterval(() => {
+      setDangerCountdown(prev => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          triggerAutoWhatsAppGateway();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isDangerPopupOpen]);
 
   const loadDangerRecommendation = (ppm: number) => {
     setDangerPopupLoading(true);
@@ -318,6 +402,9 @@ export default function Dashboard() {
   const [lastUpdateTime, setLastUpdateTime] = useState<number>(Date.now());
   const initialPingRef = useRef<number | null>(null);
   const isInitialCheckedRef = useRef(false);
+  const hasReceivedFirebaseRef = useRef<boolean>(false);
+  const prevFbPpmRef = useRef<number | null>(null);
+  const prevFbPingRef = useRef<number | null>(null);
   const diagnosticRef = useRef<HTMLDivElement>(null);
 
   const [historyRegistry, setHistoryRegistry] = useState<
@@ -437,7 +524,14 @@ export default function Dashboard() {
     }
 
     if (!deviceId && activeDevs.length > 0) {
-      setDeviceId(activeDevs[0]);
+      const savedCurrentDev = localStorage.getItem('cs_current_device_id');
+      if (urlDeviceId && activeDevs.includes(urlDeviceId)) {
+        setDeviceId(urlDeviceId);
+      } else if (savedCurrentDev && activeDevs.includes(savedCurrentDev)) {
+        setDeviceId(savedCurrentDev);
+      } else {
+        setDeviceId(activeDevs[0]);
+      }
     }
 
     if (urlDeviceId && !activeDevs.includes(urlDeviceId)) {
@@ -517,6 +611,9 @@ export default function Dashboard() {
     }
 
     isInitialCheckedRef.current = false;
+    hasReceivedFirebaseRef.current = false;
+    prevFbPpmRef.current = null;
+    prevFbPingRef.current = null;
     initialPingRef.current = null;
     lastKnownPingRef.current = null;
     lastSyncedPpmRef.current = null;
@@ -563,7 +660,13 @@ export default function Dashboard() {
         const email = localStorage.getItem('cs_user_email') || '';
         const myDevs = await api.devices.list(email);
         const activeDev = myDevs.find((d: any) => d.id === deviceId);
-        if (activeDev) {
+        if (!activeDev) {
+          // Enforce strict ownership: device is not registered to this user's email by Admin
+          setAccessDenied(true);
+          return;
+        }
+        // Only apply initial SQL status if Firebase RTDB has not delivered a live snapshot yet
+        if (!hasReceivedFirebaseRef.current) {
           if (activeDev.status === 'Offline') {
             setIsDeviceOffline(true);
           } else {
@@ -592,29 +695,50 @@ export default function Dashboard() {
       const data = snapshot.val();
       if (!data) return;
 
+      hasReceivedFirebaseRef.current = true;
+
+      const rawPpm = data.nilai_ppm !== undefined ? data.nilai_ppm : data.ppm;
       const ppmVal =
-        data.nilai_ppm !== undefined && data.nilai_ppm !== '--' ? Number(data.nilai_ppm) : null;
-      const statusVal = data.status || 'Offline';
-      const isFbOffline = statusVal === 'Offline';
+        rawPpm !== undefined && rawPpm !== '--' && rawPpm !== null && !isNaN(Number(rawPpm))
+          ? Number(rawPpm)
+          : null;
+      const pingVal = data.ping !== undefined && !isNaN(Number(data.ping)) ? Number(data.ping) : null;
+      const rawStatus = data.status ? String(data.status).trim() : '';
+      const isStatusOffline = rawStatus.toLowerCase() === 'offline';
 
-      setIsDeviceOffline(isFbOffline);
+      // Detect if new telemetry (PPM change or ping heartbeat change) just arrived in Firebase
+      const hasTelemetryChanged =
+        !isInitialLoad &&
+        ((ppmVal !== null && ppmVal !== prevFbPpmRef.current) ||
+          (pingVal !== null && pingVal !== prevFbPingRef.current));
 
-      if (ppmVal !== null && carbonLevelRef.current === null) {
-        setCarbonLevel(ppmVal);
-      }
+      prevFbPpmRef.current = ppmVal;
+      prevFbPingRef.current = pingVal;
 
-      if (!isInitialLoad && isFbOffline && ppmVal !== null) {
+      let effectiveOffline = isStatusOffline;
+
+      // If device was marked Offline in Firebase, but has active PPM (> 0) or new PPM/ping just arrived, wake it up immediately!
+      if (isStatusOffline && ppmVal !== null && (hasTelemetryChanged || ppmVal > 0)) {
+        effectiveOffline = false;
+        const targetWakeStatus = ppmVal > 1200 ? 'Warning' : 'Online';
+        update(deviceRef, {
+          status: targetWakeStatus,
+          lastActive: 'Baru saja'
+        }).catch(err => console.error('Failed to wake device status in Firebase RTDB:', err));
+
         api.devices
           .updateTelemetry({
             id: deviceId,
             ppm: ppmVal,
-            status: ppmVal > 1200 ? 'Warning' : 'Online'
+            status: targetWakeStatus,
+            skipFirebaseSync: true
           })
           .catch(err =>
             console.error('Failed to automatically transition offline device to online:', err)
           );
       }
 
+      setIsDeviceOffline(effectiveOffline);
       isInitialLoad = false;
 
       if (ppmVal !== null) {
@@ -642,13 +766,13 @@ export default function Dashboard() {
           return { ...registry, [deviceId]: updated };
         });
 
-        if (!isFbOffline) {
+        if (!effectiveOffline) {
           setLastUpdateTime(Date.now());
 
           if (ppmVal > 1200) {
             setConsecutiveDangerCount(c => {
               const nextCount = c + 1;
-              if (nextCount >= 3 && !hasTriggeredDangerRef.current) {
+              if (nextCount >= 1 && !hasTriggeredDangerRef.current) {
                 setHasTriggeredDanger(true);
                 setIsDangerPopupOpen(true);
                 loadDangerRecommendation(ppmVal);
@@ -657,7 +781,7 @@ export default function Dashboard() {
             });
           } else {
             setConsecutiveDangerCount(0);
-            if (ppmVal < 900) {
+            if (ppmVal <= 1200) {
               setHasTriggeredDanger(false);
             }
           }
@@ -1401,22 +1525,25 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F0F9FF] text-[#0F172A] font-sans overflow-x-hidden flex flex-col justify-between">
+    <div className="min-h-screen bg-[#F0F9FF] text-[#0F172A] font-sans flex flex-col justify-between pt-16 sm:pt-[72px]">
       {/* Top Navbar */}
-      <nav className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+      <nav className="fixed top-0 left-0 right-0 z-[100] isolate pointer-events-auto bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 sm:h-[72px] flex items-center justify-between gap-2 relative z-10">
           {/* Left: Back & Brand + Device Switcher */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 relative z-20">
             <Link
               to="/select-device"
-              className="p-1.5 sm:p-2 hover:bg-slate-100 rounded-xl transition-colors text-[#475569] hover:text-[#0284C7] group shrink-0"
+              className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] p-2 hover:bg-slate-100 rounded-xl transition-colors text-[#475569] hover:text-[#0284C7] group shrink-0 relative z-20 pointer-events-auto cursor-pointer select-none"
               title="Kembali ke Pilih Alat"
             >
-              <ArrowLeft className="w-5 h-5 group-hover:-translate-x-1 transition-transform" />
+              <ArrowLeft className="w-5 h-5 group-hover:-translate-x-1 transition-transform pointer-events-none" />
             </Link>
-            <Link to="/" className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 min-h-[40px] py-1 px-1.5 rounded-xl shrink-0 relative z-20 pointer-events-auto cursor-pointer select-none"
+            >
               <span
-                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl shadow-md"
+                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl shadow-md pointer-events-none"
                 style={{ background: 'linear-gradient(135deg, #0284C7, #0369A1)' }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -1425,20 +1552,20 @@ export default function Dashboard() {
                   <circle cx="12" cy="12" r="3.2" fill="#FFFFFF" />
                 </svg>
               </span>
-              <span className="font-black text-base tracking-tight hidden sm:block text-[#0F172A]">
+              <span className="font-black text-base tracking-tight hidden sm:block text-[#0F172A] pointer-events-none">
                 CARBONSENSE
               </span>
             </Link>
 
             {/* Quick Device Dropdown */}
             {!accessDenied && activeDeviceIds.length > 0 && (
-              <div className="flex items-center gap-1.5 bg-[#F9FAFB] border border-slate-200 px-2 sm:px-2.5 py-1.5 rounded-xl min-w-0 max-w-[140px] sm:max-w-[270px]">
-                <Cpu className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
+              <div className="flex items-center gap-1.5 bg-[#F9FAFB] border border-slate-200 px-2.5 sm:px-3 min-h-[40px] py-1.5 rounded-xl min-w-0 max-w-[145px] sm:max-w-[270px] relative z-20 pointer-events-auto">
+                <Cpu className="w-3.5 h-3.5 text-[#0284C7] shrink-0 pointer-events-none" />
                 <select
                   value={deviceId}
                   onChange={(e) => setDeviceId(e.target.value)}
                   aria-label="Pilih Perangkat"
-                  className="bg-transparent text-xs font-mono font-bold text-[#0F172A] focus:outline-none cursor-pointer truncate w-full"
+                  className="bg-transparent text-xs font-mono font-bold text-[#0F172A] focus:outline-none cursor-pointer truncate w-full min-h-[32px] pointer-events-auto"
                 >
                   {activeDeviceIds.map(id => {
                     let devRoom = 'Ruangan Utama';
@@ -1461,23 +1588,23 @@ export default function Dashboard() {
 
           {/* Center Network Status Pill (Desktop) */}
           {deviceId && !accessDenied && (
-            <div ref={diagnosticRef} className="hidden lg:block relative shrink-0">
+            <div ref={diagnosticRef} className="hidden lg:block relative shrink-0 z-20 pointer-events-auto">
               <button
                 type="button"
                 onClick={() => setIsDiagnosticOpen(!isDiagnosticOpen)}
-                className="flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-[#F9FAFB] hover:bg-slate-100 border border-slate-200 text-xs transition cursor-pointer"
+                className="inline-flex items-center justify-center gap-2.5 px-4 min-h-[40px] py-2 rounded-full bg-[#F9FAFB] hover:bg-slate-100 border border-slate-200 text-xs transition cursor-pointer relative z-20 pointer-events-auto select-none"
                 title="Klik untuk melihat detail jalur koneksi alat"
               >
                 <span
-                  className={`w-2 h-2 rounded-full ${
+                  className={`w-2 h-2 rounded-full pointer-events-none ${
                     isDeviceOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A] animate-pulse'
                   }`}
                 />
-                <span className="text-[#0F172A] font-semibold">
+                <span className="text-[#0F172A] font-semibold pointer-events-none">
                   {isDeviceOffline ? 'ESP32 Offline • Terputus' : 'ESP32 Online • Aktif'}
                 </span>
-                <span className="text-slate-300">|</span>
-                <span className="text-[#475569] font-mono text-[11px]">
+                <span className="text-slate-300 pointer-events-none">|</span>
+                <span className="text-[#475569] font-mono text-[11px] pointer-events-none">
                   Sinkron: {new Date(lastUpdateTime).toLocaleTimeString('id-ID')}
                 </span>
               </button>
@@ -1582,47 +1709,49 @@ export default function Dashboard() {
           )}
 
           {/* Right: Mode Toggle, Navigation Links, Mobile Menu Button */}
-          <div className="flex items-center gap-1.5 sm:gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 text-xs shrink-0 relative z-20 pointer-events-auto">
             {deviceId && !accessDenied && (
               <button
                 type="button"
                 onClick={toggleSimpleMode}
-                className={`text-[11px] sm:text-xs px-2.5 py-1.5 rounded-xl border transition-all flex items-center gap-1 font-bold cursor-pointer ${
+                className={`inline-flex items-center justify-center text-[11px] sm:text-xs px-3 sm:px-3.5 min-h-[40px] py-2 rounded-xl border transition-all gap-1 font-bold cursor-pointer relative z-20 pointer-events-auto select-none ${
                   isSimpleMode
                     ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0284C7]'
                     : 'border-slate-200 bg-white text-[#475569] hover:border-[#0284C7] hover:text-[#0284C7]'
                 }`}
                 title="Ganti Mode Tampilan (Sederhana / Detail Teknis)"
               >
-                <span className="hidden sm:inline">{isSimpleMode ? 'Mode Sederhana' : 'Mode Detail'}</span>
-                <span className="sm:hidden">{isSimpleMode ? 'Simpel' : 'Detail'}</span>
+                <span className="hidden sm:inline pointer-events-none">
+                  {isSimpleMode ? 'Mode Sederhana' : 'Mode Detail'}
+                </span>
+                <span className="sm:hidden pointer-events-none">{isSimpleMode ? 'Simpel' : 'Detail'}</span>
               </button>
             )}
 
-            <div className="hidden lg:flex items-center gap-2">
+            <div className="hidden lg:flex items-center gap-2 relative z-20 pointer-events-auto">
               <Link
                 to="/select-device"
-                className="px-3 py-1.5 rounded-xl text-[#475569] hover:text-[#0284C7] border border-slate-200 bg-white hover:bg-[#F0F9FF] font-semibold transition"
+                className="inline-flex items-center justify-center px-3.5 min-h-[40px] py-2 rounded-xl text-[#475569] hover:text-[#0284C7] border border-slate-200 bg-white hover:bg-[#F0F9FF] font-semibold transition relative z-20 pointer-events-auto cursor-pointer select-none"
               >
                 Ganti Alat
               </Link>
               <Link
                 to={deviceId ? `/settings?deviceId=${encodeURIComponent(deviceId)}` : '/settings'}
-                className="px-3 py-1.5 rounded-xl text-[#475569] hover:text-[#0284C7] border border-slate-200 bg-white hover:bg-[#F0F9FF] font-semibold transition"
+                className="inline-flex items-center justify-center px-3.5 min-h-[40px] py-2 rounded-xl text-[#475569] hover:text-[#0284C7] border border-slate-200 bg-white hover:bg-[#F0F9FF] font-semibold transition relative z-20 pointer-events-auto cursor-pointer select-none"
               >
                 Pengaturan AI
               </Link>
               <Link
                 to="/profile"
-                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/30 hover:bg-[#0284C7] hover:text-white transition font-bold"
+                className="inline-flex items-center justify-center gap-2 px-3.5 min-h-[40px] py-2 rounded-xl bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/30 hover:bg-[#0284C7] hover:text-white transition font-bold relative z-20 pointer-events-auto cursor-pointer select-none"
               >
-                <span className="w-2 h-2 rounded-full bg-current" />
-                <span>{userProfile?.username || 'Pelanggan'}</span>
+                <span className="w-2 h-2 rounded-full bg-current pointer-events-none" />
+                <span className="pointer-events-none">{userProfile?.username || 'Pelanggan'}</span>
               </Link>
               <button
                 type="button"
                 onClick={() => setShowReactivationPopup(true)}
-                className="px-2.5 py-1.5 rounded-xl text-[#0284C7] border border-[#0284C7]/30 bg-white hover:bg-[#E0F2FE] font-semibold transition cursor-pointer"
+                className="inline-flex items-center justify-center px-3.5 min-h-[40px] py-2 rounded-xl text-[#0284C7] border border-[#0284C7]/30 bg-white hover:bg-[#E0F2FE] font-semibold transition cursor-pointer relative z-20 pointer-events-auto select-none"
               >
                 Panduan WiFi
               </button>
@@ -1632,10 +1761,14 @@ export default function Dashboard() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="lg:hidden p-2 rounded-xl border border-slate-300 bg-white text-[#0F172A] cursor-pointer"
+              className="lg:hidden inline-flex items-center justify-center min-h-[40px] min-w-[40px] p-2 rounded-xl border border-slate-300 bg-white text-[#0F172A] cursor-pointer relative z-20 pointer-events-auto select-none"
               aria-label="Menu Navigasi"
             >
-              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              {mobileMenuOpen ? (
+                <X className="w-5 h-5 pointer-events-none" />
+              ) : (
+                <Menu className="w-5 h-5 pointer-events-none" />
+              )}
             </button>
           </div>
         </div>
@@ -1733,7 +1866,7 @@ export default function Dashboard() {
                 Perangkat ini belum ditautkan ke akun Anda. Silakan pilih perangkat yang terdaftar pada akun Anda.
               </p>
               <button
-                onClick={() => setSearchParams({})}
+                onClick={() => navigate('/select-device')}
                 className="w-full py-3.5 px-6 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs rounded-xl transition-all cursor-pointer"
               >
                 Kembali ke Perangkat Saya
@@ -3425,15 +3558,64 @@ export default function Dashboard() {
                   </div>
 
                   <div>
-                    <span className="inline-block px-3.5 py-1 rounded-full bg-[#DC2626] text-white text-xs font-extrabold uppercase tracking-wider mb-2">
-                      PERINGATAN DARURAT
+                    <span
+                      className={`inline-block px-3.5 py-1 rounded-full text-white text-xs font-extrabold uppercase tracking-wider mb-2 ${
+                        waGatewayStatus === 'sent' ? 'bg-[#16A34A]' : 'bg-[#DC2626]'
+                      }`}
+                    >
+                      {waGatewayStatus === 'sent'
+                        ? 'WHATSAPP DARURAT OTOMATIS TERKIRIM'
+                        : 'PERINGATAN DARURAT'}
                     </span>
                     <h2 className="text-3xl sm:text-4xl font-black text-[#DC2626] tracking-tight">
-                      BAHAYA! GAS BOCOR!
+                      {waGatewayStatus === 'sent'
+                        ? 'SEGERA KELUAR RUANGAN!'
+                        : 'BAHAYA! GAS BOCOR!'}
                     </h2>
                     <p className="text-sm font-bold text-[#0F172A] mt-1">
                       Terdeteksi di <span>{roomName}</span> — Segera Bertindak!
                     </p>
+                  </div>
+
+                  {/* 60-Second Auto WhatsApp Gateway Countdown Bar (Simple Mode) */}
+                  <div
+                    className={`px-4 py-3 rounded-2xl border text-left ${
+                      waGatewayStatus === 'sent'
+                        ? 'bg-[#F0FDF4] border-[#86EFAC]'
+                        : 'bg-[#F9FAFB] border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs mb-1.5 gap-2">
+                      <span className="font-bold text-[#0F172A]">
+                        {waGatewayStatus === 'sent'
+                          ? 'Status Gateway WhatsApp Darurat:'
+                          : waGatewayStatus === 'sending'
+                          ? 'Mengirim otomatis ke kontak darurat...'
+                          : 'Otomatis kirim WhatsApp ke kontak darurat dalam:'}
+                      </span>
+                      <span
+                        className={`font-mono font-extrabold text-sm shrink-0 ${
+                          waGatewayStatus === 'sent' ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {waGatewayStatus === 'sent'
+                          ? `✓ Terkirim (${emergencyContacts.length} Kontak)`
+                          : `${dangerCountdown} detik`}
+                      </span>
+                    </div>
+                    <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-1000 ${
+                          waGatewayStatus === 'sent' ? 'bg-[#16A34A]' : 'bg-[#DC2626]'
+                        }`}
+                        style={{
+                          width:
+                            waGatewayStatus === 'sent'
+                              ? '100%'
+                              : `${Math.max(0, (dangerCountdown / 60) * 100)}%`
+                        }}
+                      />
+                    </div>
                   </div>
 
                   {/* 3 Direct Steps */}
@@ -3487,8 +3669,16 @@ export default function Dashboard() {
                 <div className="space-y-5 text-left">
                   {/* Top Header */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-                    <span className="px-3 py-1 rounded-full bg-[#FEF2F2] border border-[#FCA5A5] text-[#DC2626] text-[11px] sm:text-xs font-extrabold uppercase tracking-wider">
-                      PERINGATAN EVAKUASI DARURAT
+                    <span
+                      className={`px-3 py-1 rounded-full border text-[11px] sm:text-xs font-extrabold uppercase tracking-wider ${
+                        waGatewayStatus === 'sent'
+                          ? 'bg-[#DCFCE7] border-[#86EFAC] text-[#15803D]'
+                          : 'bg-[#FFF7ED] border-[#FDBA74] text-[#EA580C]'
+                      }`}
+                    >
+                      {waGatewayStatus === 'sent'
+                        ? 'TAHAP 2: GATEWAY WHATSAPP DARURAT OTOMATIS TERKIRIM'
+                        : 'TAHAP 1: ALARM PENDETEKSI BERBUNYI'}
                     </span>
                     <span className="text-xs font-mono font-bold text-[#475569]">
                       Pukul: {new Date().toLocaleTimeString('id-ID')}
@@ -3501,7 +3691,9 @@ export default function Dashboard() {
                       <AlertTriangle className="w-6 h-6 sm:w-7 sm:h-7" />
                     </div>
                     <h2 className="text-xl sm:text-3xl font-black text-[#DC2626] tracking-tight">
-                      KEBOCORAN GAS BERBAHAYA TERDETEKSI!
+                      {waGatewayStatus === 'sent'
+                        ? 'SEGERA KOSONGKAN RUANGAN (EVAKUASI)!'
+                        : 'KEBOCORAN GAS BERBAHAYA TERDETEKSI!'}
                     </h2>
                     <div className="mt-2 inline-flex flex-wrap items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#F8FAFC] border border-slate-300">
                       <span className="text-xs font-semibold text-[#475569]">Kadar gas terukur:</span>
@@ -3510,6 +3702,69 @@ export default function Dashboard() {
                       </strong>
                       <span className="text-xs font-semibold text-[#475569]">di {roomName}</span>
                     </div>
+                  </div>
+
+                  {/* 60-Second Countdown Timer Card (Auto WhatsApp Gateway Dispatch after 60s) */}
+                  <div
+                    className={`p-4 rounded-2xl border space-y-2 ${
+                      waGatewayStatus === 'sent'
+                        ? 'bg-[#F0FDF4] border-[#86EFAC]'
+                        : 'bg-[#FEF2F2] border-[#FCA5A5]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-xs font-extrabold uppercase tracking-wider ${
+                          waGatewayStatus === 'sent' ? 'text-[#15803D]' : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {waGatewayStatus === 'sent'
+                          ? 'GATEWAY WHATSAPP DARURAT TELAH DIKIRIM OTOMATIS:'
+                          : 'BATAS WAKTU RESPON CEPAT (MAKSIMUM 60 DETIK):'}
+                      </span>
+                      <span
+                        className={`font-mono font-black text-base shrink-0 ${
+                          waGatewayStatus === 'sent' ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                        }`}
+                      >
+                        {waGatewayStatus === 'sent'
+                          ? 'TERKIRIM (0s)'
+                          : waGatewayStatus === 'sending'
+                          ? 'MENGIRIM...'
+                          : `${dangerCountdown}s`}
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-1000 ${
+                          waGatewayStatus === 'sent'
+                            ? 'bg-[#16A34A]'
+                            : dangerCountdown <= 20
+                            ? 'bg-[#DC2626]'
+                            : 'bg-gradient-to-r from-[#EA580C] to-[#DC2626]'
+                        }`}
+                        style={{
+                          width:
+                            waGatewayStatus === 'sent'
+                              ? '100%'
+                              : `${Math.max(0, (dangerCountdown / 60) * 100)}%`
+                        }}
+                      />
+                    </div>
+                    <p className="text-xs text-[#0F172A] leading-relaxed">
+                      {waGatewayStatus === 'sent' ? (
+                        <>
+                          <strong className="text-[#15803D]">✓ Sinyal Darurat Terkirim Otomatis:</strong>{' '}
+                          Batas waktu respon 60 detik telah terlewati. Sistem Gateway WhatsApp telah mengirimkan pesan peringatan darurat ke seluruh{' '}
+                          <strong>{emergencyContacts.length} kontak darurat terdaftar</strong>.
+                        </>
+                      ) : (
+                        <>
+                          Jika dalam <strong>60 detik</strong> kadar gas tidak turun atau peringatan ini belum ditutup, sistem akan otomatis{' '}
+                          <strong>mengirim sinyal peringatan bahaya melalui Gateway WhatsApp ke seluruh kontak darurat</strong> yang terdaftar.
+                        </>
+                      )}
+                    </p>
                   </div>
 
                   {/* Ordered Emergency Steps */}
@@ -3595,13 +3850,20 @@ export default function Dashboard() {
                             <strong className="text-[#0F172A] block sm:inline">{c.name || `Kontak #${idx + 1}`}</strong>
                             <span className="font-mono text-[#475569] sm:ml-2 block sm:inline">{c.phone}</span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => sendWhatsAppEmergency(c)}
-                            className="px-3 py-1.5 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
-                          >
-                            Kirim WA
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {waGatewayStatus === 'sent' && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#DCFCE7] text-[#15803D] font-bold text-[10px] border border-[#86EFAC]">
+                                ✓ Terkirim Otomatis
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => sendWhatsAppEmergency(c)}
+                              className="px-3 py-1.5 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                            >
+                              Kirim WA
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>

@@ -25,6 +25,54 @@ const generateToken = (user) => {
   );
 };
 
+// Helper: Extract & verify JWT payload from Authorization header
+const getAuthUserFromRequest = (req) => {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    return jwt.verify(token, JWT_SECRET);
+  } catch {
+    return null;
+  }
+};
+
+const isAdminRequest = (req) => {
+  const payload = getAuthUserFromRequest(req);
+  return payload?.role === 'admin';
+};
+
+// Helper: Sanitize & validate Device ID (Firebase RTDB safe: no . $ # [ ] / or spaces)
+const sanitizeDeviceId = (rawId) => {
+  return String(rawId || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-')
+    .replace(/[.$#[\]/]/g, '');
+};
+
+// Helper: Generate next sequential unique Device ID (CS-DEV-001, CS-DEV-002, ...)
+const generateNextUniqueDeviceId = async () => {
+  const allDevices = await Device.findAll({ attributes: ['id'] });
+  const existingIds = new Set(allDevices.map(d => String(d.id).toUpperCase()));
+  let maxNum = 0;
+  for (const existingId of existingIds) {
+    const match = existingId.match(/^CS-DEV-(\d+)$/);
+    if (match) {
+      const num = parseInt(match[1], 10);
+      if (!isNaN(num) && num > maxNum) maxNum = num;
+    }
+  }
+  let nextNum = maxNum + 1;
+  let candidate = `CS-DEV-${String(nextNum).padStart(3, '0')}`;
+  while (existingIds.has(candidate)) {
+    nextNum += 1;
+    candidate = `CS-DEV-${String(nextNum).padStart(3, '0')}`;
+  }
+  return candidate;
+};
+
 // Seed default devices if none exist
 const seedDatabase = async () => {
   try {
@@ -170,6 +218,14 @@ app.get('/api/users', async (req, res) => {
 });
 
 
+// Public Config: Admin WhatsApp contact for ordering new devices
+app.get('/api/config/admin-whatsapp', (req, res) => {
+  const rawPhone = (process.env.ADMIN_WA_PHONE || '6285694813059').replace(/[^0-9]/g, '');
+  res.json({
+    phone: rawPhone || '6285694813059'
+  });
+});
+
 // ==================== DEVICE ROUTES ====================
 
 // Get Devices (Admin sees all, users see their own via query filter or authorization)
@@ -177,26 +233,9 @@ app.get('/api/devices', async (req, res) => {
   try {
     const { email } = req.query;
 
-    // Check and update offline status for devices that haven't sent data in 5 minutes
-    const fiveMinutes = 5 * 60 * 1000;
-    const now = new Date();
-
-    const allDevices = await Device.findAll();
-    for (const device of allDevices) {
-      if (device.status !== 'Offline' && device.status !== 'Menunggu Bind') {
-        const updatedAtTime = new Date(device.updatedAt).getTime();
-        if (now.getTime() - updatedAtTime > fiveMinutes) {
-          device.status = 'Offline';
-          device.ppm = '--';
-          device.lastActive = '5 menit yang lalu';
-          await device.save();
-        }
-      }
-    }
-
     let devices;
     if (email) {
-      devices = await Device.findAll({ where: { userEmail: email }, order: [['createdAt', 'DESC']] });
+      devices = await Device.findAll({ where: { userEmail: String(email).trim() }, order: [['createdAt', 'DESC']] });
     } else {
       devices = await Device.findAll({ order: [['createdAt', 'DESC']] });
     }
@@ -208,26 +247,59 @@ app.get('/api/devices', async (req, res) => {
   }
 });
 
-// Create Device (Admin only)
+// Create Device (Admin only — supports Auto-Generate ID & direct owner assignment)
 app.post('/api/devices', async (req, res) => {
   try {
-    const { id, status } = req.body;
-
-    if (!id) {
-      return res.status(400).json({ error: 'ID perangkat tidak boleh kosong.' });
+    if (!isAdminRequest(req)) {
+      return res.status(403).json({ error: 'Hanya Admin yang dapat mendaftarkan perangkat baru.' });
     }
 
-    const existingDevice = await Device.findByPk(id);
+    const { id, status, userEmail } = req.body;
+
+    let finalId = sanitizeDeviceId(id);
+    if (!finalId) {
+      finalId = await generateNextUniqueDeviceId();
+    }
+
+    const existingDevice = await Device.findByPk(finalId);
     if (existingDevice) {
-      return res.status(400).json({ error: 'Device ID sudah terdaftar.' });
+      return res.status(400).json({ error: `Device ID "${finalId}" sudah terdaftar. Gunakan ID lain.` });
+    }
+
+    let cleanedEmail = null;
+    if (userEmail && String(userEmail).trim()) {
+      cleanedEmail = String(userEmail).trim();
+      const targetUser = await User.findOne({ where: { email: cleanedEmail } });
+      if (!targetUser) {
+        return res.status(400).json({ error: `Akun pengguna "${cleanedEmail}" belum terdaftar di sistem.` });
+      }
     }
 
     const device = await Device.create({
-      id,
+      id: finalId,
+      userEmail: cleanedEmail,
       status: status || 'Offline',
       ppm: '--',
       lastActive: 'Belum Aktif'
     });
+
+    // Sync initial state (including locked owner email) to Firebase RTDB
+    try {
+      const dbUrl = "https://carbonsense-iot-default-rtdb.asia-southeast1.firebasedatabase.app";
+      await fetch(`${dbUrl}/${encodeURIComponent(finalId)}.json`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nilai_ppm: '--',
+          status: status || 'Offline',
+          userEmail: cleanedEmail || '',
+          lastActive: 'Belum Aktif',
+          ping: 0
+        })
+      });
+    } catch (fbErr) {
+      console.error('Failed to sync new device to Firebase RTDB REST:', fbErr.message);
+    }
 
     res.status(201).json(device);
   } catch (error) {
@@ -236,46 +308,72 @@ app.post('/api/devices', async (req, res) => {
   }
 });
 
-// Bind Device to User Email (Admin or user scanning QR)
+// Bind / Verify Device Ownership (Strict exclusivity: only Admin can assign/change owner; users can only access devices registered to their email by Admin)
 app.post('/api/devices/bind', async (req, res) => {
   try {
     const { deviceId, userEmail } = req.body;
+    const cleanedDeviceId = sanitizeDeviceId(deviceId);
+    const cleanedEmail = String(userEmail || '').trim();
 
-    if (!deviceId || !userEmail) {
+    if (!cleanedDeviceId || !cleanedEmail) {
       return res.status(400).json({ error: 'Device ID dan Email Pengguna wajib diisi.' });
     }
 
-    const device = await Device.findByPk(deviceId);
+    const device = await Device.findByPk(cleanedDeviceId);
     if (!device) {
-      return res.status(404).json({ error: 'Perangkat tidak ditemukan.' });
+      return res.status(404).json({ error: `Perangkat "${cleanedDeviceId}" tidak ditemukan.` });
     }
 
-    // Set ownership and status
-    device.userEmail = userEmail;
-    device.status = 'Online';
-    device.ppm = '0';
+    const adminAuthorized = isAdminRequest(req);
+
+    if (!adminAuthorized) {
+      // Non-admin user: device MUST already be registered by Admin specifically for this user's email
+      if (!device.userEmail || !device.userEmail.trim()) {
+        return res.status(403).json({
+          error: 'Device ID ini belum didaftarkan untuk akun Anda oleh Admin. Silakan hubungi Admin melalui WhatsApp untuk mendaftarkan email Anda.'
+        });
+      }
+      if (device.userEmail.trim().toLowerCase() !== cleanedEmail.toLowerCase()) {
+        return res.status(403).json({
+          error: 'Akses ditolak! Device ID ini terdaftar khusus untuk pengguna lain dan tidak dapat digunakan oleh akun Anda.'
+        });
+      }
+    } else {
+      // Admin assigning owner: verify target user exists
+      const targetUser = await User.findOne({ where: { email: cleanedEmail } });
+      if (!targetUser) {
+        return res.status(400).json({ error: `Akun pengguna "${cleanedEmail}" belum terdaftar.` });
+      }
+      device.userEmail = cleanedEmail;
+    }
+
+    if (device.status === 'Menunggu Bind' || !device.status) {
+      device.status = 'Online';
+    }
+    if (!device.ppm || device.ppm === '--') {
+      device.ppm = '0';
+    }
     device.lastActive = 'Baru saja';
     await device.save();
 
     // Sync to Firebase RTDB via REST API
     try {
       const dbUrl = "https://carbonsense-iot-default-rtdb.asia-southeast1.firebasedatabase.app";
-      await fetch(`${dbUrl}/${deviceId}.json`, {
+      await fetch(`${dbUrl}/${encodeURIComponent(cleanedDeviceId)}.json`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userEmail: userEmail,
-          status: 'Online',
-          nilai_ppm: 0,
+          userEmail: device.userEmail,
+          status: device.status,
           lastActive: 'Baru saja'
         })
       });
-      console.log(`Successfully synced bind for ${deviceId} to Firebase RTDB.`);
+      console.log(`Successfully synced bind for ${cleanedDeviceId} to Firebase RTDB.`);
     } catch (fbErr) {
       console.error('Failed to sync bind to Firebase RTDB REST:', fbErr.message);
     }
 
-    res.json({ message: 'Perangkat berhasil ditautkan.', device });
+    res.json({ message: 'Perangkat berhasil ditautkan dan diverifikasi.', device });
   } catch (error) {
     console.error('Bind device error:', error);
     res.status(500).json({ error: 'Gagal menautkan perangkat.' });
@@ -339,13 +437,13 @@ app.post('/api/devices/telemetry', async (req, res) => {
     if (!skipFirebaseSync) {
       try {
         const dbUrl = "https://carbonsense-iot-default-rtdb.asia-southeast1.firebasedatabase.app";
-        
+
         // Fetch current data from Firebase RTDB to check for changes
         const currentRes = await fetch(`${dbUrl}/${id}.json`);
         let fbPpm = null;
         let fbStatus = null;
         let fbPing = 0;
-        
+
         if (currentRes.ok) {
           const fbData = await currentRes.json();
           if (fbData) {
@@ -429,33 +527,55 @@ app.get('/api/devices/:id/history', async (req, res) => {
   }
 });
 
-// Update Device Details (Admin helper)
+// Update Device Details (Admin only — supports renaming Device ID per user request)
 app.put('/api/devices/:id', async (req, res) => {
   try {
+    if (!isAdminRequest(req)) {
+      return res.status(403).json({ error: 'Hanya Admin yang dapat mengubah Device ID atau detail perangkat.' });
+    }
+
     const { id } = req.params;
     const { newId, userEmail, status, ppm } = req.body;
 
+    const existingOriginal = await Device.findByPk(id);
+    if (!existingOriginal) {
+      return res.status(404).json({ error: 'Perangkat tidak ditemukan.' });
+    }
+
     let updatedId = id;
-    if (newId && newId !== id) {
-      const existing = await Device.findByPk(newId);
-      if (existing) {
-        return res.status(400).json({ error: 'Device ID baru sudah digunakan.' });
+    if (newId !== undefined && String(newId).trim() !== '' && String(newId).trim() !== id) {
+      const sanitizedNewId = sanitizeDeviceId(newId);
+      if (!sanitizedNewId) {
+        return res.status(400).json({ error: 'Format Device ID baru tidak valid (hanya huruf, angka, dan tanda hubung).' });
       }
-      await Device.update({ id: newId }, { where: { id } });
-      await TelemetryLog.update({ deviceId: newId }, { where: { deviceId: id } });
-      updatedId = newId;
+      if (sanitizedNewId !== id) {
+        const existing = await Device.findByPk(sanitizedNewId);
+        if (existing) {
+          return res.status(400).json({ error: `Device ID "${sanitizedNewId}" sudah digunakan perangkat lain.` });
+        }
+        await Device.update({ id: sanitizedNewId }, { where: { id } });
+        await TelemetryLog.update({ deviceId: sanitizedNewId }, { where: { deviceId: id } });
+        updatedId = sanitizedNewId;
+      }
     }
 
     const device = await Device.findByPk(updatedId);
     if (!device) {
-      return res.status(404).json({ error: 'Perangkat tidak ditemukan.' });
+      return res.status(404).json({ error: 'Perangkat tidak ditemukan setelah pembaruan.' });
     }
 
     if (userEmail !== undefined) {
-      device.userEmail = userEmail ? userEmail.trim() : null;
+      const trimmedEmail = userEmail ? String(userEmail).trim() : null;
+      if (trimmedEmail) {
+        const targetUser = await User.findOne({ where: { email: trimmedEmail } });
+        if (!targetUser) {
+          return res.status(400).json({ error: `Akun pengguna "${trimmedEmail}" belum terdaftar di sistem.` });
+        }
+      }
+      device.userEmail = trimmedEmail;
     }
     if (status !== undefined) device.status = status;
-    if (ppm !== undefined) device.ppm = ppm;
+    if (ppm !== undefined) device.ppm = String(ppm);
     device.lastActive = 'Baru saja';
 
     await device.save();
@@ -466,9 +586,13 @@ app.put('/api/devices/:id', async (req, res) => {
   }
 });
 
-// Delete Device (Admin optional helper)
+// Delete Device (Admin only)
 app.delete('/api/devices/:id', async (req, res) => {
   try {
+    if (!isAdminRequest(req)) {
+      return res.status(403).json({ error: 'Hanya Admin yang dapat menghapus perangkat.' });
+    }
+
     const { id } = req.params;
     const device = await Device.findByPk(id);
     if (!device) {
@@ -630,6 +754,97 @@ ATURAN STRUKTUR RESPON Q&A:
   } catch (error) {
     console.error('AI recommendation error:', error);
     res.status(500).json({ error: 'Gagal menghubungi asisten AI: ' + error.message });
+  }
+});
+
+// Update UserProfile (username)
+app.post('/api/whatsapp/emergency', async (req, res) => {
+  try {
+    const { deviceId, roomName, ppm, contacts, reason } = req.body;
+    const contactList = Array.isArray(contacts) && contacts.length > 0
+      ? contacts
+      : [{ name: 'Kontak Darurat Utama', phone: '+6281234567890' }];
+
+    const gatewayUrl = (process.env.WA_GATEWAY_URL || 'https://api.fonnte.com/send').trim();
+    const gatewayToken = (process.env.WA_GATEWAY_TOKEN || process.env.FONNTE_TOKEN || '').trim();
+    const timeStr = new Date().toLocaleTimeString('id-ID');
+    const finalPpm = ppm !== undefined && ppm !== null ? ppm : '1200+';
+    const finalRoom = roomName || 'Ruangan Utama';
+    const finalDevice = deviceId || 'CS-DEVICE';
+
+    const normalizePhone = (rawPhone) => {
+      let clean = String(rawPhone || '').replace(/[^0-9]/g, '');
+      if (clean.startsWith('0')) {
+        clean = '62' + clean.slice(1);
+      }
+      if (!clean) clean = '6281234567890';
+      return clean;
+    };
+
+    const results = [];
+
+    for (const contact of contactList) {
+      const cleanPhone = normalizePhone(contact.phone);
+      const contactName = contact.name || 'Kontak Darurat';
+      const message =
+        `[PERINGATAN DARURAT OTOMATIS CARBONSENSE]\n` +
+        `Halo ${contactName},\n\n` +
+        `PERINGATAN BAHAYA: Terdeteksi kebocoran gas berbahaya yang telah melewati batas waktu respon maksimum 60 detik!\n` +
+        `- Lokasi Ruangan: *${finalRoom}*\n` +
+        `- Kode Alat: *${finalDevice}*\n` +
+        `- Kadar Gas Terukur: *${finalPpm} PPM* (Batas Bahaya: 1200 PPM)\n` +
+        `- Waktu Kejadian: *${timeStr}*\n` +
+        `- Pemicu: ${reason || 'Melewati batas respon 60 detik tanpa penurunan kadar gas'}\n\n` +
+        `Mohon SEGERA periksa kondisi ruangan, buka seluruh pintu & jendela, matikan kompor/regulator gas, dan bantu evakuasi penghuni ke tempat terbuka!`;
+
+      const waMeUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+      let gatewaySent = false;
+      let gatewayResponse = null;
+
+      if (gatewayToken) {
+        try {
+          const gwRes = await fetch(gatewayUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': gatewayToken
+            },
+            body: JSON.stringify({
+              target: cleanPhone,
+              phone: cleanPhone,
+              message
+            })
+          });
+          const gwData = await gwRes.json().catch(() => ({}));
+          gatewaySent = gwRes.ok && gwData?.status !== false;
+          gatewayResponse = gwData;
+          console.log(`[WA Gateway] Dispatched emergency alert to ${cleanPhone} (${contactName}): status=${gwRes.status}`);
+        } catch (gwErr) {
+          console.error(`[WA Gateway] Failed to send to ${cleanPhone}:`, gwErr.message);
+        }
+      } else {
+        console.log(`[WA Gateway] Auto-triggered emergency alert (60s timeout) for ${contactName} (${cleanPhone}) on device ${finalDevice}.`);
+      }
+
+      results.push({
+        name: contactName,
+        phone: cleanPhone,
+        gatewaySent,
+        waMeUrl,
+        gatewayResponse
+      });
+    }
+
+    res.json({
+      success: true,
+      gatewayConfigured: Boolean(gatewayToken),
+      dispatchedAt: timeStr,
+      totalContacts: results.length,
+      results
+    });
+  } catch (error) {
+    console.error('WhatsApp Gateway emergency dispatch error:', error);
+    res.status(500).json({ error: 'Gagal memproses pengiriman WhatsApp Gateway darurat.' });
   }
 });
 

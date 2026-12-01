@@ -359,7 +359,13 @@ export default function Settings() {
             <button
               type="button"
               onClick={() => {
+                localStorage.removeItem('cs_user');
                 localStorage.removeItem('cs_user_email');
+                localStorage.removeItem('cs_user_token');
+                localStorage.removeItem('cs_active_devices');
+                localStorage.removeItem('cs_ai_personality');
+                localStorage.removeItem('cs_onboarding_answers');
+                localStorage.removeItem('cs_purchase_status');
                 navigate('/login');
               }}
               className="p-2 hover:bg-[#FEF2F2] text-[#DC2626] rounded-xl transition-colors cursor-pointer"

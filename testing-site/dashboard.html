@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Dashboard Monitoring Telemetri - CarbonSense</title>
-  Tailwind CSS CDN
+  <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Chart.js CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -1649,11 +1649,21 @@
       if (!isBeeping) toggleEmergencyBeep();
 
       const curPpm = window.MockStore.getSimPpm();
+      const activeDev = window.MockStore.getActiveDevice();
+      const roomLoc = activeDev ? (activeDev.location || 'Ruang Keluarga') : 'Ruangan Sensor';
+      const contacts = window.MockStore.getEmergencyContacts();
+      if (Array.isArray(contacts) && contacts.length > 0) {
+        const primary = contacts[0];
+        const autoMsg = `[PERINGATAN DARURAT OTOMATIS CARBONSENSE]\nHalo ${primary.name || 'Kontak Darurat'},\nBatas waktu respon 60 detik telah terlewati! Terdeteksi kebocoran gas sebesar ${curPpm} PPM di ${roomLoc}.\nMohon segera bantu periksa ruangan, buka ventilasi, matikan regulator gas, dan evakuasi penghuni!`;
+        const autoLink = window.MockStore.generateWhatsAppLink(primary.phone, autoMsg);
+        window.open(autoLink, '_blank');
+      }
+
       window.MockStore.addAlertLog({
         ppm: curPpm,
-        status: 'Evakuasi (Sirene Keras)',
-        actionTaken: reason || 'Batas waktu 60 detik habis tanpa penurunan kadar gas',
-        channelUsed: 'WhatsApp Kontak Terdaftar',
+        status: 'Evakuasi & Auto WA Gateway (>60s)',
+        actionTaken: reason || 'Batas waktu 60 detik habis — WhatsApp Gateway otomatis dikirim ke kontak darurat',
+        channelUsed: 'WhatsApp Gateway Otomatis',
         duration: '> 60 detik'
       });
 

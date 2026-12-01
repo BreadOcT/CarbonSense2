@@ -2,6 +2,24 @@
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
+const getAdminHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const adminToken = localStorage.getItem('cs_admin_token');
+  if (adminToken) {
+    headers['Authorization'] = `Bearer ${adminToken}`;
+  }
+  return headers;
+};
+
+const getUserHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const userToken = localStorage.getItem('cs_user_token');
+  if (userToken) {
+    headers['Authorization'] = `Bearer ${userToken}`;
+  }
+  return headers;
+};
+
 export interface Device {
   id: string;
   userEmail?: string;
@@ -72,10 +90,10 @@ export const api = {
       return body;
     },
 
-    async create(data: { id: string; status: string }): Promise<Device> {
+    async create(data: { id?: string; status: string; userEmail?: string }): Promise<Device> {
       const res = await fetch(`${API_BASE_URL}/api/devices`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminHeaders(),
         body: JSON.stringify(data)
       });
       const body = await res.json();
@@ -83,10 +101,13 @@ export const api = {
       return body;
     },
 
-    async bind(data: { deviceId: string; userEmail: string }): Promise<{ message: string; device: Device }> {
+    async bind(
+      data: { deviceId: string; userEmail: string },
+      options?: { asAdmin?: boolean }
+    ): Promise<{ message: string; device: Device }> {
       const res = await fetch(`${API_BASE_URL}/api/devices/bind`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: options?.asAdmin ? getAdminHeaders() : getUserHeaders(),
         body: JSON.stringify(data)
       });
       const body = await res.json();
@@ -94,10 +115,13 @@ export const api = {
       return body;
     },
 
-    async update(id: string, data: { newId?: string; userEmail?: string | null; status?: string; ppm?: string }): Promise<Device> {
-      const res = await fetch(`${API_BASE_URL}/api/devices/${id}`, {
+    async update(
+      id: string,
+      data: { newId?: string; userEmail?: string | null; status?: string; ppm?: string }
+    ): Promise<{ message?: string; device?: Device } & Partial<Device>> {
+      const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(id)}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminHeaders(),
         body: JSON.stringify(data)
       });
       const body = await res.json();
@@ -106,8 +130,9 @@ export const api = {
     },
 
     async delete(id: string): Promise<{ message: string }> {
-      const res = await fetch(`${API_BASE_URL}/api/devices/${id}`, {
-        method: 'DELETE'
+      const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: getAdminHeaders()
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Gagal menghapus perangkat.');
@@ -170,6 +195,38 @@ export const api = {
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Gagal mengambil rekomendasi AI.');
       return body.recommendation;
+    }
+  },
+  whatsapp: {
+    async sendEmergency(data: {
+      deviceId: string;
+      roomName: string;
+      ppm: number | string;
+      contacts: { name: string; phone: string }[];
+      reason?: string;
+    }): Promise<{
+      success: boolean;
+      gatewayConfigured: boolean;
+      dispatchedAt: string;
+      totalContacts: number;
+      results: { name: string; phone: string; gatewaySent: boolean; waMeUrl: string }[];
+    }> {
+      const res = await fetch(`${API_BASE_URL}/api/whatsapp/emergency`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal mengirim peringatan WhatsApp Gateway.');
+      return body;
+    }
+  },
+  config: {
+    async getAdminWhatsApp(): Promise<{ phone: string }> {
+      const res = await fetch(`${API_BASE_URL}/api/config/admin-whatsapp`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal memuat kontak WhatsApp Admin.');
+      return body;
     }
   }
 };

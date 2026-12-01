@@ -15,12 +15,17 @@ export default function UserLogin() {
 
   useEffect(() => {
     const token = localStorage.getItem('cs_user_token');
-    if (token) {
+    const savedEmail = localStorage.getItem('cs_user_email');
+    if (token && savedEmail) {
       if (qrDevice) {
         localStorage.setItem('cs_pending_bind_device', qrDevice);
       }
       navigate('/select-device');
       return;
+    } else if (token || savedEmail) {
+      // Clean up partial session keys to prevent redirect loop with UserGuard
+      localStorage.removeItem('cs_user_token');
+      localStorage.removeItem('cs_user_email');
     }
 
     if (qrDevice) {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Database, Cpu, Check, ChevronRight, User, Plus, X, Home, Settings as SettingsIcon } from 'lucide-react';
+import { Database, Cpu, Check, ChevronRight, User, Plus, X, Home, Settings as SettingsIcon, MessageCircle, ShoppingBag, ShieldCheck } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { api } from '../lib/api';
 
@@ -21,6 +21,15 @@ export default function SelectDevice() {
   const [bindLoading, setBindLoading] = useState(false);
   const [bindError, setBindError] = useState('');
 
+  // WhatsApp Order Modal state (Option A)
+  const [showOrderModal, setShowOrderModal] = useState(false);
+  const [adminWaPhone, setAdminWaPhone] = useState<string>(
+    (import.meta.env.VITE_ADMIN_WA_PHONE || '6285694813059').replace(/[^0-9]/g, '')
+  );
+  const [orderQty, setOrderQty] = useState<number>(1);
+  const [orderRequestedId, setOrderRequestedId] = useState<string>('');
+  const [orderNotes, setOrderNotes] = useState<string>('');
+
   const fetchUserDevices = async (userEmail: string) => {
     try {
       const myDevs = await api.devices.list(userEmail);
@@ -33,6 +42,15 @@ export default function SelectDevice() {
   };
 
   useEffect(() => {
+    api.config
+      .getAdminWhatsApp()
+      .then((cfg) => {
+        if (cfg?.phone) setAdminWaPhone(cfg.phone.replace(/[^0-9]/g, ''));
+      })
+      .catch(() => {
+        // Keep fallback phone if config endpoint unavailable
+      });
+
     const storedEmail = localStorage.getItem('cs_user_email');
     if (!storedEmail) {
       navigate('/login');
@@ -62,12 +80,47 @@ export default function SelectDevice() {
         })
         .catch(err => {
           console.error('Failed to auto-bind device from QR Code:', err);
+          localStorage.removeItem('cs_pending_bind_device');
+          setErrorMsg(
+            err?.message ||
+            `Perangkat ${pendingDevice} tidak dapat ditautkan karena belum didaftarkan untuk akun Anda oleh Admin.`
+          );
           fetchUserDevices(storedEmail);
         });
     } else {
       fetchUserDevices(storedEmail);
     }
   }, [navigate]);
+
+  const handleOpenOrderWhatsApp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPhone = (adminWaPhone || '6285694813059').replace(/[^0-9]/g, '') || '6285694813059';
+    const cleanedReqId = orderRequestedId
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, '-')
+      .replace(/[.$#[\]/]/g, '');
+
+    const lines = [
+      'Halo Admin CarbonSense, saya ingin memesan alat pemantau gas baru:',
+      '',
+      `• Nama Akun: ${username || '-'}`,
+      `• Email Akun (untuk aktivasi alat): ${email}`,
+      `• Jumlah Unit: ${orderQty} unit`,
+      `• Request Device ID: ${cleanedReqId || 'Otomatis dari Admin'}`,
+      `• Catatan / Alamat: ${orderNotes.trim() || '-'}`,
+      '',
+      'Mohon informasi total biaya dan proses pendaftaran perangkat ke akun saya. Terima kasih!'
+    ];
+
+    localStorage.setItem('cs_purchase_status', 'pending');
+    window.open(
+      `https://wa.me/${cleanPhone}?text=${encodeURIComponent(lines.join('\n'))}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+    setShowOrderModal(false);
+  };
 
   const toggleSimpleMode = () => {
     const next = !isSimpleMode;
@@ -169,11 +222,10 @@ export default function SelectDevice() {
             <button
               type="button"
               onClick={toggleSimpleMode}
-              className={`text-[11px] sm:text-xs px-2.5 sm:px-3 py-2 rounded-xl border transition-all flex items-center gap-1 font-bold cursor-pointer ${
-                isSimpleMode
+              className={`text-[11px] sm:text-xs px-2.5 sm:px-3 py-2 rounded-xl border transition-all flex items-center gap-1 font-bold cursor-pointer ${isSimpleMode
                   ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0284C7]'
                   : 'border-slate-300 bg-white text-[#475569] hover:border-[#0284C7]'
-              }`}
+                }`}
               title="Ubah Mode Tampilan"
             >
               <span className="hidden sm:inline">Mode Sederhana:</span>
@@ -248,13 +300,11 @@ export default function SelectDevice() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          localStorage.setItem('cs_purchase_status', 'pending');
-                          alert('Permintaan pembelian perangkat telah dikirim ke Admin!');
-                        }}
-                        className="px-5 py-3 rounded-xl border border-slate-300 bg-[#F9FAFB] hover:bg-slate-100 text-[#0F172A] font-bold text-xs transition-all cursor-pointer"
+                        onClick={() => setShowOrderModal(true)}
+                        className="px-5 py-3 rounded-xl border border-[#16A34A]/40 bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] font-bold text-xs transition-all cursor-pointer inline-flex items-center justify-center gap-1.5"
                       >
-                        Pesan Alat Baru
+                        <MessageCircle className="w-4 h-4" />
+                        <span>Pesan Alat Baru (WhatsApp)</span>
                       </button>
                     </div>
                   </div>
@@ -270,17 +320,15 @@ export default function SelectDevice() {
                         <div
                           key={dev.id}
                           onClick={() => toggleDevice(dev.id)}
-                          className={`p-4 sm:p-5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 sm:gap-4 ${
-                            isSelected
+                          className={`p-4 sm:p-5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 sm:gap-4 ${isSelected
                               ? 'border-[#0284C7] bg-[#F0F9FF] shadow-sm'
                               : 'border-slate-200 bg-[#F9FAFB] hover:bg-white'
-                          }`}
+                            }`}
                         >
                           <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
                             <div
-                              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center shrink-0 ${
-                                isSelected ? 'bg-[#0284C7] text-white' : 'bg-slate-200 text-[#475569]'
-                              }`}
+                              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center shrink-0 ${isSelected ? 'bg-[#0284C7] text-white' : 'bg-slate-200 text-[#475569]'
+                                }`}
                             >
                               <Home className="w-5 h-5 sm:w-6 sm:h-6" />
                             </div>
@@ -300,14 +348,12 @@ export default function SelectDevice() {
                               <p className="text-xs text-[#475569] mt-0.5 font-mono truncate">Kode Alat: {dev.id}</p>
                               <div className="flex items-center gap-1.5 mt-1.5">
                                 <span
-                                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                                    isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
-                                  }`}
+                                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
+                                    }`}
                                 />
                                 <span
-                                  className={`text-xs font-bold ${
-                                    isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                                  }`}
+                                  className={`text-xs font-bold ${isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                                    }`}
                                 >
                                   {isOffline ? 'Alat Sedang Mati / Terputus' : 'Alat Menyala & Siap Memantau'}
                                 </span>
@@ -315,9 +361,8 @@ export default function SelectDevice() {
                             </div>
                           </div>
                           <div
-                            className={`w-7 h-7 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                              isSelected ? 'border-[#0284C7] bg-[#0284C7] text-white' : 'border-slate-300 bg-white'
-                            }`}
+                            className={`w-7 h-7 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected ? 'border-[#0284C7] bg-[#0284C7] text-white' : 'border-slate-300 bg-white'
+                              }`}
                           >
                             {isSelected && <Check className="w-4 h-4 stroke-[3]" />}
                           </div>
@@ -345,7 +390,15 @@ export default function SelectDevice() {
                   onClick={() => setShowBindModal(true)}
                   className="text-xs text-[#0284C7] font-bold hover:underline cursor-pointer"
                 >
-                  + Tambah Alat Baru
+                  + Masukkan Kode Alat
+                </button>
+                <span className="text-slate-300">|</span>
+                <button
+                  type="button"
+                  onClick={() => setShowOrderModal(true)}
+                  className="text-xs text-[#15803D] font-bold hover:underline cursor-pointer"
+                >
+                  Pesan Alat Baru via WhatsApp
                 </button>
                 <span className="text-slate-300">|</span>
                 <button
@@ -396,13 +449,22 @@ export default function SelectDevice() {
                       Daftar Alat Terdaftar ({devices.length})
                     </h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowBindModal(true)}
-                    className="text-xs font-bold text-[#0284C7] hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Tautkan Alat Baru
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowOrderModal(true)}
+                      className="text-xs font-bold text-[#15803D] hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" /> Pesan Alat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBindModal(true)}
+                      className="text-xs font-bold text-[#0284C7] hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Tautkan Alat
+                    </button>
+                  </div>
                 </div>
 
                 {devices.length === 0 ? (
@@ -421,13 +483,11 @@ export default function SelectDevice() {
                       </button>
                       <button
                         type="button"
-                        className="px-4 py-2.5 bg-[#F9FAFB] hover:bg-slate-100 font-bold rounded-xl transition-colors text-xs border border-slate-300 text-[#0F172A] cursor-pointer"
-                        onClick={() => {
-                          localStorage.setItem('cs_purchase_status', 'pending');
-                          alert('Permintaan pembelian perangkat dikirim ke Admin!');
-                        }}
+                        className="px-4 py-2.5 bg-[#F0FDF4] hover:bg-[#DCFCE7] font-bold rounded-xl transition-colors text-xs border border-[#16A34A]/40 text-[#15803D] cursor-pointer inline-flex items-center gap-1.5"
+                        onClick={() => setShowOrderModal(true)}
                       >
-                        Minta Pembelian Perangkat Baru
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>Pesan Alat Baru via WhatsApp</span>
                       </button>
                     </div>
                   </div>
@@ -442,17 +502,15 @@ export default function SelectDevice() {
                         <div
                           key={dev.id}
                           onClick={() => toggleDevice(dev.id)}
-                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
-                            isSelected
+                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${isSelected
                               ? 'bg-[#F0F9FF] border-[#0284C7] shadow-sm'
                               : 'bg-[#F9FAFB] border-slate-200 hover:bg-white'
-                          }`}
+                            }`}
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <div
-                              className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
-                                isSelected ? 'border-[#0284C7] bg-[#0284C7] text-white' : 'border-slate-300 bg-white'
-                              }`}
+                              className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${isSelected ? 'border-[#0284C7] bg-[#0284C7] text-white' : 'border-slate-300 bg-white'
+                                }`}
                             >
                               {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                             </div>
@@ -485,14 +543,12 @@ export default function SelectDevice() {
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span
-                              className={`w-2 h-2 rounded-full ${
-                                isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A] animate-pulse'
-                              }`}
+                              className={`w-2 h-2 rounded-full ${isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A] animate-pulse'
+                                }`}
                             />
                             <span
-                              className={`text-[11px] font-bold hidden sm:inline ${
-                                isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                              }`}
+                              className={`text-[11px] font-bold hidden sm:inline ${isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                                }`}
                             >
                               {isOffline ? 'Terputus' : 'Terhubung'}
                             </span>
@@ -539,9 +595,16 @@ export default function SelectDevice() {
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <p className="text-xs text-[#475569] mb-4">
-                Masukkan Kode ID Perangkat yang tertera pada stiker kotak alat CarbonSense Anda.
+              <p className="text-xs text-[#475569] mb-3 leading-relaxed">
+                Masukkan Kode ID Perangkat yang telah <strong>didaftarkan khusus untuk akun Anda oleh Admin</strong>.
               </p>
+              <div className="mb-4 p-2.5 rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] text-[11px] text-[#0369A1] flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Demi keamanan, Device ID hanya dapat digunakan oleh email pemilik yang didaftarkan Admin (
+                  <strong className="font-mono">{email}</strong>).
+                </span>
+              </div>
               {bindError && (
                 <div className="mb-4 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs font-medium">
                   {bindError}
@@ -565,6 +628,119 @@ export default function SelectDevice() {
                   className="w-full py-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all cursor-pointer disabled:opacity-50"
                 >
                   {bindLoading ? 'Menautkan...' : 'Simpan & Tautkan Alat'}
+                </button>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* WhatsApp Order Modal (Option A: Direct to Admin WhatsApp with Auto-Filled Account Info & Optional Custom ID Request) */}
+      <AnimatePresence>
+        {showOrderModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white rounded-3xl p-6 max-w-md w-full border border-slate-200 shadow-2xl my-auto"
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#DCFCE7] border border-[#86EFAC] text-[#15803D] flex items-center justify-center shrink-0">
+                    <ShoppingBag className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#0F172A]">Pesan Alat CarbonSense</h3>
+                    <p className="text-[11px] text-[#475569]">Terhubung langsung ke WhatsApp Admin</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowOrderModal(false)}
+                  className="text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="mb-4 p-3 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD] text-xs space-y-1">
+                <p className="text-[10px] font-mono uppercase tracking-wider font-bold text-[#0284C7]">
+                  Akun Terdaftar untuk Aktivasi Alat
+                </p>
+                <p className="font-bold text-[#0F172A] truncate">{username || 'Pengguna'}</p>
+                <p className="font-mono text-[11px] text-[#475569] truncate">{email}</p>
+              </div>
+
+              <form onSubmit={handleOpenOrderWhatsApp} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#475569] mb-1.5">Jumlah Unit Alat</label>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setOrderQty((q) => Math.max(1, q - 1))}
+                      className="w-10 h-10 rounded-xl border border-slate-300 bg-[#F9FAFB] hover:bg-slate-100 text-[#0F172A] font-extrabold text-base cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={orderQty}
+                      onChange={(e) => setOrderQty(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                      className="w-20 text-center py-2 rounded-xl bg-[#F9FAFB] border border-slate-300 font-mono font-bold text-sm text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setOrderQty((q) => Math.min(50, q + 1))}
+                      className="w-10 h-10 rounded-xl border border-slate-300 bg-[#F9FAFB] hover:bg-slate-100 text-[#0F172A] font-extrabold text-base cursor-pointer"
+                    >
+                      +
+                    </button>
+                    <span className="text-xs text-[#475569] font-medium">Unit ESP32 CarbonSense</span>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#475569] mb-1">
+                    Request Nama / Device ID Khusus <span className="font-normal text-slate-400">(Opsional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={orderRequestedId}
+                    onChange={(e) =>
+                      setOrderRequestedId(
+                        e.target.value.toUpperCase().replace(/\s+/g, '-').replace(/[.$#[\]/]/g, '')
+                      )
+                    }
+                    placeholder="Contoh: CS-DAPUR-BUDI (kosongkan untuk ID otomatis)"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs font-mono uppercase text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white"
+                  />
+                  <p className="text-[11px] text-[#475569] mt-1">
+                    Admin akan mengatur Device ID sesuai permintaan Anda dan menguncinya khusus untuk akun ini.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#475569] mb-1">
+                    Catatan / Alamat Pengiriman <span className="font-normal text-slate-400">(Opsional)</span>
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={orderNotes}
+                    onChange={(e) => setOrderNotes(e.target.value)}
+                    placeholder="Contoh: Untuk dapur rumah, alamat Jl. Merdeka No. 10..."
+                    className="w-full px-3.5 py-2 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white resize-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-3.5 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-extrabold text-xs transition-all cursor-pointer shadow-md shadow-[#16A34A]/25 flex items-center justify-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>Lanjutkan Pesanan ke WhatsApp Admin</span>
                 </button>
               </form>
             </motion.div>

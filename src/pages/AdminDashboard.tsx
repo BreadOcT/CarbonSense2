@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Activity, Cpu, Users, ArrowLeft, Plus, Code, QrCode, X, Copy, CheckCircle2, UserPlus, Search, Trash2, Edit } from 'lucide-react';
+import { Activity, Cpu, Users, ArrowLeft, Plus, Code, QrCode, X, Copy, CheckCircle2, UserPlus, Search, Trash2, Edit, RefreshCw, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -214,6 +214,8 @@ export default function AdminDashboard() {
 
   const [newDeviceId, setNewDeviceId] = useState('');
   const [newDeviceStatus, setNewDeviceStatus] = useState('Offline');
+  const [newDeviceUserEmail, setNewDeviceUserEmail] = useState('');
+  const [addUserSearchQuery, setAddUserSearchQuery] = useState('');
   const [bindUserEmail, setBindUserEmail] = useState('');
   const [bindSuccess, setBindSuccess] = useState(false);
 
@@ -225,8 +227,39 @@ export default function AdminDashboard() {
   const [editDeviceId, setEditDeviceId] = useState('');
   const [newEditDeviceId, setNewEditDeviceId] = useState('');
   const [editUserEmail, setEditUserEmail] = useState('');
+  const [editUserSearchQuery, setEditUserSearchQuery] = useState('');
   const [editStatus, setEditStatus] = useState('Online');
   const [editPpm, setEditPpm] = useState('--');
+
+  const sanitizeDeviceIdInput = (val: string) =>
+    val.toUpperCase().replace(/\s+/g, '-').replace(/[.$#[\]/]/g, '');
+
+  const generateNextDeviceId = (existingList: any[]) => {
+    const existingIds = new Set(existingList.map(d => String(d.id || '').toUpperCase()));
+    let maxNum = 0;
+    for (const id of existingIds) {
+      const match = id.match(/^CS-DEV-(\d+)$/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxNum) maxNum = num;
+      }
+    }
+    let nextNum = maxNum + 1;
+    let candidate = `CS-DEV-${String(nextNum).padStart(3, '0')}`;
+    while (existingIds.has(candidate)) {
+      nextNum += 1;
+      candidate = `CS-DEV-${String(nextNum).padStart(3, '0')}`;
+    }
+    return candidate;
+  };
+
+  const openAddDeviceModal = () => {
+    setNewDeviceId(generateNextDeviceId(devices));
+    setNewDeviceStatus('Offline');
+    setNewDeviceUserEmail('');
+    setAddUserSearchQuery('');
+    setShowAddModal(true);
+  };
 
   useEffect(() => {
     if (!showBindModal) {
@@ -237,23 +270,30 @@ export default function AdminDashboard() {
 
   const handleAddDevice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDeviceId.trim()) return;
+    const cleanedId = sanitizeDeviceIdInput(newDeviceId).trim() || generateNextDeviceId(devices);
 
     try {
       const newDev = await api.devices.create({
-        id: newDeviceId,
-        status: newDeviceStatus
+        id: cleanedId,
+        status: newDeviceStatus,
+        userEmail: newDeviceUserEmail.trim() || undefined
       });
 
+      const createdId = newDev.id || cleanedId;
       try {
-        const fbDev = firebaseData[newDeviceId];
+        const fbDev = firebaseData[createdId];
         if (!fbDev) {
-          await set(ref(rtdb, newDeviceId), {
+          await set(ref(rtdb, createdId), {
             nilai_ppm: '--',
-            status: 'Offline',
-            userEmail: '',
+            status: newDeviceStatus || 'Offline',
+            userEmail: newDeviceUserEmail.trim() || '',
             lastActive: 'Belum Aktif',
             ping: 0
+          });
+        } else if (newDeviceUserEmail.trim()) {
+          await update(ref(rtdb, createdId), {
+            userEmail: newDeviceUserEmail.trim(),
+            status: newDeviceStatus || 'Offline'
           });
         }
       } catch (fbErr) {
@@ -268,6 +308,8 @@ export default function AdminDashboard() {
 
       setNewDeviceId('');
       setNewDeviceStatus('Offline');
+      setNewDeviceUserEmail('');
+      setAddUserSearchQuery('');
     } catch (err: any) {
       alert(err.message || 'Gagal menambahkan device.');
     }
@@ -278,10 +320,13 @@ export default function AdminDashboard() {
     if (!selectedDevice || !bindUserEmail.trim()) return;
 
     try {
-      await api.devices.bind({
-        deviceId: selectedDevice.id,
-        userEmail: bindUserEmail
-      });
+      await api.devices.bind(
+        {
+          deviceId: selectedDevice.id,
+          userEmail: bindUserEmail
+        },
+        { asAdmin: true }
+      );
 
       try {
         await update(ref(rtdb, selectedDevice.id), {
@@ -326,9 +371,15 @@ export default function AdminDashboard() {
 
   const handleEditDeviceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedNewId = sanitizeDeviceIdInput(newEditDeviceId).trim();
+    if (!cleanedNewId) {
+      alert('Device ID tidak boleh kosong.');
+      return;
+    }
+
     try {
       await api.devices.update(editDeviceId, {
-        newId: newEditDeviceId !== editDeviceId ? newEditDeviceId.trim() : undefined,
+        newId: cleanedNewId !== editDeviceId ? cleanedNewId : undefined,
         userEmail: editUserEmail ? editUserEmail.trim() : null,
         status: editStatus,
         ppm: editPpm
@@ -339,7 +390,7 @@ export default function AdminDashboard() {
         const ppmVal = editPpm !== '--' ? Number(editPpm) : 0;
         const finalPpm = isNaN(ppmVal) ? 0 : ppmVal;
 
-        if (newEditDeviceId && newEditDeviceId.trim() !== editDeviceId) {
+        if (cleanedNewId !== editDeviceId) {
           const oldData = firebaseData[editDeviceId] || {};
           const newData = {
             ...oldData,
@@ -349,7 +400,7 @@ export default function AdminDashboard() {
             lastActive: 'Baru saja'
           };
 
-          await fbSet(fbRef(rtdb, newEditDeviceId.trim()), newData);
+          await fbSet(fbRef(rtdb, cleanedNewId), newData);
           await fbRemove(fbRef(rtdb, editDeviceId));
         } else {
           await fbUpdate(fbRef(rtdb, editDeviceId), {
@@ -433,7 +484,7 @@ export default function AdminDashboard() {
           </div>
           <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-3 w-full sm:w-auto">
             <button
-              onClick={() => setShowAddModal(true)}
+              onClick={openAddDeviceModal}
               className="px-3.5 sm:px-4 py-2.5 bg-[#0284C7] hover:bg-[#0369A1] text-white rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 shadow-md shadow-[#0284C7]/25"
             >
               <Plus className="w-4 h-4 shrink-0" /> <span>Tambah Device</span>
@@ -982,12 +1033,17 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Add Device Modal */}
+      {/* Add Device Modal (Auto-Generated ID + Direct Exclusive User Assignment) */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="bg-white border border-slate-200 w-full max-w-md overflow-hidden rounded-3xl shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
+          <div className="bg-white border border-slate-200 w-full max-w-md overflow-hidden rounded-3xl shadow-2xl my-auto">
             <div className="p-6 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-lg font-extrabold text-[#0F172A]">Daftarkan Device Baru</h3>
+              <div>
+                <h3 className="text-lg font-extrabold text-[#0F172A]">Daftarkan Device Baru</h3>
+                <p className="text-[11px] text-[#475569] mt-0.5">
+                  ID otomatis dibuat &amp; dapat disesuaikan sesuai request user
+                </p>
+              </div>
               <button
                 onClick={() => setShowAddModal(false)}
                 className="text-[#475569] hover:text-[#0F172A] cursor-pointer"
@@ -995,29 +1051,119 @@ export default function AdminDashboard() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-6">
+            <div className="p-6 max-h-[80vh] overflow-y-auto">
               <form onSubmit={handleAddDevice} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#475569] mb-1.5">Nama Device (ID)</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-[#475569]">
+                      Device ID (Otomatis / Request User)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setNewDeviceId(generateNextDeviceId(devices))}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
+                      title="Generate ulang Device ID otomatis"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Auto ID
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={newDeviceId}
-                    onChange={(e) => setNewDeviceId(e.target.value)}
-                    className="w-full px-4 py-3 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white text-sm text-[#0F172A] font-mono"
-                    placeholder="Misal: CS-RUANGTAMU-02"
+                    onChange={(e) => setNewDeviceId(sanitizeDeviceIdInput(e.target.value))}
+                    className="w-full px-4 py-3 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white text-sm text-[#0F172A] font-mono font-bold uppercase"
+                    placeholder="CS-DEV-001"
                   />
                   <p className="text-[11px] text-[#475569] mt-1.5">
-                    Gunakan huruf kapital tanpa spasi untuk path Firebase RTDB.
+                    Terisi otomatis setiap tambah alat. Anda dapat langsung mengubahnya sesuai request user (tanpa spasi).
                   </p>
                 </div>
+
+                {/* Exclusive User Assignment */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#475569] flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-[#0284C7]" />
+                      <span>Daftarkan Khusus untuk User</span>
+                    </label>
+                    {newDeviceUserEmail && (
+                      <button
+                        type="button"
+                        onClick={() => setNewDeviceUserEmail('')}
+                        className="text-[11px] font-bold text-[#DC2626] hover:underline cursor-pointer"
+                      >
+                        Kosongkan
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#475569]" />
+                    <input
+                      type="text"
+                      value={addUserSearchQuery}
+                      onChange={(e) => setAddUserSearchQuery(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white text-xs text-[#0F172A]"
+                      placeholder="Cari username atau email pemesan..."
+                    />
+                  </div>
+                  <div className="border border-slate-200 bg-[#F9FAFB] rounded-2xl max-h-36 overflow-y-auto divide-y divide-slate-200 p-1.5 space-y-1">
+                    {users
+                      .filter(
+                        u =>
+                          u.email.toLowerCase().includes(addUserSearchQuery.toLowerCase()) ||
+                          u.username.toLowerCase().includes(addUserSearchQuery.toLowerCase())
+                      )
+                      .map(u => {
+                        const isPicked = newDeviceUserEmail === u.email;
+                        return (
+                          <div
+                            key={u.id}
+                            onClick={() => setNewDeviceUserEmail(isPicked ? '' : u.email)}
+                            className={`px-3 py-2 rounded-xl cursor-pointer transition-all flex items-center justify-between ${
+                              isPicked
+                                ? 'bg-[#E0F2FE] border border-[#0284C7]'
+                                : 'hover:bg-white border border-transparent'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-xs text-[#0F172A] truncate">{u.username}</p>
+                              <p className="text-[11px] text-[#475569] font-mono truncate">{u.email}</p>
+                            </div>
+                            {isPicked && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 bg-[#0284C7] text-white rounded-md uppercase shrink-0">
+                                Pemilik
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    {users.length === 0 && (
+                      <p className="text-center py-4 text-xs text-[#475569] italic">
+                        Belum ada akun user terdaftar.
+                      </p>
+                    )}
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] text-[11px] text-[#0369A1] leading-relaxed">
+                    {newDeviceUserEmail ? (
+                      <>
+                        Terkunci eksklusif untuk <strong>{newDeviceUserEmail}</strong>. Pengguna lain tidak akan bisa menautkan atau memakai Device ID ini.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Proteksi Aktif:</strong> Selama belum didaftarkan ke akun user oleh Admin, tidak ada pengguna lain yang bisa mengklaim Device ID ini.
+                      </>
+                    )}
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-[#475569] mb-1.5">Status Awal</label>
                   <div className="grid grid-cols-3 gap-2">
                     {['Online', 'Offline', 'Warning'].map(status => (
                       <label
                         key={status}
-                        className={`p-3 border rounded-xl text-center cursor-pointer transition-colors text-xs font-bold ${
+                        className={`p-2.5 border rounded-xl text-center cursor-pointer transition-colors text-xs font-bold ${
                           newDeviceStatus === status
                             ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0284C7]'
                             : 'border-slate-200 bg-[#F9FAFB] text-[#475569]'
@@ -1036,11 +1182,12 @@ export default function AdminDashboard() {
                     ))}
                   </div>
                 </div>
+
                 <button
                   type="submit"
-                  className="w-full py-3.5 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs rounded-xl transition-all mt-4 cursor-pointer shadow-md shadow-[#0284C7]/25"
+                  className="w-full py-3.5 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs rounded-xl transition-all mt-2 cursor-pointer shadow-md shadow-[#0284C7]/25"
                 >
-                  Buat Device &amp; Tampilkan QR
+                  Simpan Device &amp; Tampilkan QR
                 </button>
               </form>
             </div>
@@ -1062,10 +1209,18 @@ export default function AdminDashboard() {
             </div>
             <div className="p-8 pt-2">
               <h3 className="text-lg font-extrabold text-[#0F172A] mb-2">Device Berhasil Dibuat</h3>
-              <p className="text-xs text-[#475569] mb-6">
-                Minta pengguna melakukan scan QR Code di bawah ini untuk menautkan device{' '}
-                <strong className="text-[#0284C7]">{selectedDevice.id}</strong>.
+              <p className="text-xs text-[#475569] mb-3">
+                Device ID <strong className="text-[#0284C7] font-mono">{selectedDevice.id}</strong> siap digunakan.
               </p>
+              {selectedDevice.userEmail ? (
+                <div className="mb-4 px-3 py-2 rounded-xl bg-[#DCFCE7] border border-[#86EFAC] text-[11px] text-[#15803D] font-semibold">
+                  Terkunci eksklusif untuk: <strong className="font-mono">{selectedDevice.userEmail}</strong>
+                </div>
+              ) : (
+                <div className="mb-4 px-3 py-2 rounded-xl bg-[#FFF7ED] border border-[#FDBA74] text-[11px] text-[#C2410C] font-semibold">
+                  Belum ditautkan ke user. Daftarkan email pemilik agar akun tersebut dapat mengakses alat ini.
+                </div>
+              )}
 
               <div className="bg-white p-5 rounded-2xl inline-block mb-6 border border-slate-200 shadow-sm">
                 <QRCodeSVG
@@ -1159,12 +1314,17 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Edit Device Modal */}
+      {/* Edit Device Modal (Supports Renaming Device ID per User Request + Owner Lock) */}
       {showEditModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="bg-white border border-slate-200 w-full max-w-md overflow-hidden rounded-3xl shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
+          <div className="bg-white border border-slate-200 w-full max-w-md overflow-hidden rounded-3xl shadow-2xl my-auto">
             <div className="p-6 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-lg font-extrabold text-[#0F172A]">Edit Device: {editDeviceId}</h3>
+              <div>
+                <h3 className="text-lg font-extrabold text-[#0F172A]">Edit Device: {editDeviceId}</h3>
+                <p className="text-[11px] text-[#475569] mt-0.5">
+                  Ganti Device ID sesuai request user atau ubah pemilik terdaftar
+                </p>
+              </div>
               <button
                 onClick={() => setShowEditModal(false)}
                 className="text-[#475569] hover:text-[#0F172A] cursor-pointer"
@@ -1172,32 +1332,96 @@ export default function AdminDashboard() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-6">
+            <div className="p-6 max-h-[80vh] overflow-y-auto">
               <form onSubmit={handleEditDeviceSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-[#475569] mb-1.5">
-                    Device ID (Nama Device)
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-[#475569]">
+                      Device ID (Ganti Sesuai Request User)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setNewEditDeviceId(generateNextDeviceId(devices))}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0284C7] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Auto ID
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={newEditDeviceId}
-                    onChange={(e) => setNewEditDeviceId(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white font-mono font-bold text-sm text-[#0F172A]"
+                    onChange={(e) => setNewEditDeviceId(sanitizeDeviceIdInput(e.target.value))}
+                    className="w-full px-4 py-2.5 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white font-mono font-bold text-sm text-[#0F172A] uppercase"
                   />
+                  {newEditDeviceId && newEditDeviceId !== editDeviceId && (
+                    <p className="text-[11px] text-[#0284C7] font-semibold mt-1">
+                      ID akan diubah dari <span className="font-mono">{editDeviceId}</span> &rarr;{' '}
+                      <span className="font-mono">{newEditDeviceId}</span> (Database, riwayat log, &amp; Firebase ikut disinkronkan).
+                    </p>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-[#475569] mb-1.5">
-                    Email Pemilik (Kosongkan untuk Unbind)
-                  </label>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#475569] flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-[#0284C7]" />
+                      <span>Pemilik Terdaftar (Eksklusif)</span>
+                    </label>
+                    {editUserEmail && (
+                      <button
+                        type="button"
+                        onClick={() => setEditUserEmail('')}
+                        className="text-[11px] font-bold text-[#DC2626] hover:underline cursor-pointer"
+                      >
+                        Unbind / Lepas
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={editUserEmail}
                     onChange={(e) => setEditUserEmail(e.target.value)}
-                    className="w-full px-4 py-2.5 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white text-sm text-[#0F172A]"
-                    placeholder="Contoh: user@example.com"
+                    className="w-full px-4 py-2 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white text-xs font-mono text-[#0F172A]"
+                    placeholder="Kosongkan untuk unbind, atau pilih user di bawah..."
                   />
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#475569]" />
+                    <input
+                      type="text"
+                      value={editUserSearchQuery}
+                      onChange={(e) => setEditUserSearchQuery(e.target.value)}
+                      className="w-full pl-9 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#0284C7] text-[11px] text-[#0F172A]"
+                      placeholder="Filter daftar user terdaftar..."
+                    />
+                  </div>
+                  <div className="border border-slate-200 bg-[#F9FAFB] rounded-xl max-h-28 overflow-y-auto divide-y divide-slate-200 p-1">
+                    {users
+                      .filter(
+                        u =>
+                          u.email.toLowerCase().includes(editUserSearchQuery.toLowerCase()) ||
+                          u.username.toLowerCase().includes(editUserSearchQuery.toLowerCase())
+                      )
+                      .map(u => {
+                        const isSelected = editUserEmail === u.email;
+                        return (
+                          <div
+                            key={u.id}
+                            onClick={() => setEditUserEmail(u.email)}
+                            className={`px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between text-xs ${
+                              isSelected ? 'bg-[#E0F2FE] text-[#0284C7] font-bold' : 'hover:bg-white text-[#0F172A]'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {u.username} <span className="text-[10px] font-mono text-[#475569]">({u.email})</span>
+                            </span>
+                            {isSelected && <span className="text-[10px] font-bold shrink-0">✓</span>}
+                          </div>
+                        );
+                      })}
+                  </div>
                 </div>
+
                 <div>
                   <label className="block text-xs font-bold text-[#475569] mb-1.5">Status Perangkat</label>
                   <div className="grid grid-cols-3 gap-2">
@@ -1238,7 +1462,7 @@ export default function AdminDashboard() {
                 </div>
                 <button
                   type="submit"
-                  className="w-full py-3.5 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs rounded-xl transition-all mt-4 cursor-pointer shadow-md shadow-[#0284C7]/25"
+                  className="w-full py-3.5 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs rounded-xl transition-all mt-2 cursor-pointer shadow-md shadow-[#0284C7]/25"
                 >
                   Simpan Perubahan
                 </button>
