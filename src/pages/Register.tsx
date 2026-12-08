@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft } from 'lucide-react';
 import { api } from '../lib/api';
+import EmergencyContactsModal from '../components/EmergencyContactsModal';
 
 export default function Register() {
   const navigate = useNavigate();
@@ -13,7 +14,11 @@ export default function Register() {
     return localStorage.getItem('cs_simple_mode') === 'true';
   });
 
+  const [showEmergencyModal, setShowEmergencyModal] = useState(false);
+  const [registeredEmail, setRegisteredEmail] = useState('');
+
   useEffect(() => {
+    if (showEmergencyModal) return;
     const token = localStorage.getItem('cs_user_token');
     const savedEmail = localStorage.getItem('cs_user_email');
     if (token && savedEmail) {
@@ -94,6 +99,9 @@ export default function Register() {
       localStorage.removeItem('cs_ai_personality');
       localStorage.removeItem('cs_onboarding_answers');
       localStorage.removeItem('cs_purchase_status');
+      localStorage.removeItem('cs_emergency_contacts');
+      sessionStorage.removeItem('cs_skip_emergency_this_register');
+      sessionStorage.removeItem('cs_require_emergency_contact');
 
       // Store in localStorage for frontend session consistency
       localStorage.setItem('cs_user', JSON.stringify({ username: response.user.username, email: response.user.email }));
@@ -101,7 +109,8 @@ export default function Register() {
       localStorage.setItem('cs_user_token', response.token);
 
       setLoading(false);
-      navigate('/select-device');
+      setRegisteredEmail(response.user.email);
+      setShowEmergencyModal(true);
     } catch (err: any) {
       setLoading(false);
       setError(err.message || 'Pendaftaran gagal. Silakan coba lagi.');
@@ -284,6 +293,21 @@ export default function Register() {
       <footer className="py-5 text-center text-xs text-[#475569] border-t border-slate-200 bg-white">
         CarbonSense — Sistem Pemantauan Keamanan Udara &amp; Gas
       </footer>
+
+      <EmergencyContactsModal
+        isOpen={showEmergencyModal}
+        email={registeredEmail}
+        mode="register"
+        onSaved={() => {
+          setShowEmergencyModal(false);
+          navigate('/select-device');
+        }}
+        onSkip={() => {
+          sessionStorage.setItem('cs_skip_emergency_this_register', 'true');
+          setShowEmergencyModal(false);
+          navigate('/select-device');
+        }}
+      />
     </div>
   );
 }

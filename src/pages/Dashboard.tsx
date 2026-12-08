@@ -413,7 +413,7 @@ export default function Dashboard() {
 
   const localHistory = historyRegistry[deviceId] || [];
 
-  const [filterOption, setFilterOption] = useState<string>('today');
+  const [filterOption, setFilterOption] = useState<string>('live');
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     const d = new Date();
     const year = d.getFullYear();
@@ -580,9 +580,9 @@ export default function Dashboard() {
     }
 
     const deviceContactsStr =
-      localStorage.getItem(`cs_emergency_contacts_${deviceId}`) ||
       (email && localStorage.getItem(`cs_emergency_contacts_${email}`)) ||
-      localStorage.getItem('cs_emergency_contacts');
+      localStorage.getItem('cs_emergency_contacts') ||
+      localStorage.getItem(`cs_emergency_contacts_${deviceId}`);
 
     if (deviceContactsStr) {
       try {
@@ -594,6 +594,14 @@ export default function Dashboard() {
         console.error('Failed to parse device emergency contacts:', e);
       }
     }
+
+    const handleContactsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (Array.isArray(detail) && detail.length > 0) {
+        setEmergencyContacts(detail);
+      }
+    };
+    window.addEventListener('cs-emergency-contacts-updated', handleContactsUpdated);
 
     // Load user's saved chat sessions for the sidebar & start with a fresh "New Chat" screen
     const chatKey = `cs_chat_sessions_${email || 'guest'}`;
@@ -682,6 +690,9 @@ export default function Dashboard() {
     };
 
     checkInitialDeviceStatus();
+    return () => {
+      window.removeEventListener('cs-emergency-contacts-updated', handleContactsUpdated);
+    };
   }, [deviceId]);
 
   // Listen to Firebase Realtime Database for device telemetry in real-time
@@ -750,7 +761,7 @@ export default function Dashboard() {
           const lastEntry = hist[hist.length - 1];
           if (
             lastEntry &&
-            Date.now() - Number(lastEntry.timestamp) < 2000 &&
+            Date.now() - Number(lastEntry.timestamp) < 1500 &&
             lastEntry.value === ppmVal
           ) {
             return registry;
@@ -957,7 +968,34 @@ export default function Dashboard() {
   }, [filterOption, customStart, customEnd]);
 
   const processedChartData = useMemo(() => {
-    let filtered = [...localHistory];
+    const sortedAll = [...localHistory]
+      .filter(item => item && item.timestamp !== undefined && !isNaN(Number(item.value)))
+      .sort((a, b) => parseInt(a.timestamp, 10) - parseInt(b.timestamp, 10));
+
+    const formatTimeLabel = (ts: number, showSeconds: boolean) => {
+      const d = new Date(ts);
+      if (!showSeconds) {
+        const hours = d.getHours().toString().padStart(2, '0');
+        const minutes = d.getMinutes().toString().padStart(2, '0');
+        return `${hours}:${minutes}`;
+      }
+      return d.toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+    };
+
+    if (filterOption === 'live') {
+      return sortedAll.slice(-dataPointsLimit).map(item => {
+        const ts = parseInt(item.timestamp, 10);
+        return {
+          timestamp: item.timestamp,
+          value: Number(item.value),
+          timeFormatted: formatTimeLabel(ts, true)
+        };
+      });
+    }
 
     let startTime = Date.now() - 30 * 60 * 1000;
     let endTime = Date.now();
@@ -997,75 +1035,54 @@ export default function Dashboard() {
         startTime = new Date(customStart).getTime();
         endTime = new Date(customEnd).getTime();
       }
-    } else if (filterOption === 'live') {
-      return filtered
-        .sort((a, b) => parseInt(a.timestamp) - parseInt(b.timestamp))
-        .slice(-dataPointsLimit)
-        .map(item => {
-          const ts = parseInt(item.timestamp);
-          const d = new Date(ts);
-          return {
-            timestamp: item.timestamp,
-            value: item.value,
-            timeFormatted: d.toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit'
-            })
-          };
-        });
     }
 
-    filtered = filtered.filter(item => {
-      const ts = parseInt(item.timestamp);
+    const filtered = sortedAll.filter(item => {
+      const ts = parseInt(item.timestamp, 10);
       return ts >= startTime && ts <= endTime;
     });
 
-    const totalDuration = endTime - startTime;
+    if (filtered.length === 0) {
+      return [];
+    }
+
+    const firstTs = parseInt(filtered[0].timestamp, 10);
+    const lastTs = parseInt(filtered[filtered.length - 1].timestamp, 10);
+    const showSeconds = !isGreaterOrEqual60Min || lastTs - firstTs < 60 * 60 * 1000;
+
+    // Jika jumlah data <= batas titik, tampilkan langsung agar garis langsung terbentuk tanpa kolaps ke 1 slot
+    if (filtered.length <= dataPointsLimit) {
+      return filtered.map(item => {
+        const ts = parseInt(item.timestamp, 10);
+        return {
+          timestamp: item.timestamp,
+          value: Number(item.value),
+          timeFormatted: formatTimeLabel(ts, showSeconds)
+        };
+      });
+    }
+
+    // Jika data lebih banyak dari batas titik, kelompokkan secara merata ke N titik tanpa slot kosong
     const N = dataPointsLimit;
-    const slotSize = totalDuration / N;
-    const aggregated: { timestamp: string; value: number | null; timeFormatted: string }[] = [];
+    const aggregated: { timestamp: string; value: number; timeFormatted: string }[] = [];
 
     for (let i = 0; i < N; i++) {
-      const slotStart = startTime + i * slotSize;
-      const slotEnd = slotStart + slotSize;
-      const pointsInSlot = filtered.filter(item => {
-        const ts = parseInt(item.timestamp);
-        return ts >= slotStart && ts < slotEnd;
+      const startIdx = Math.floor((i * filtered.length) / N);
+      const endIdx = Math.max(startIdx + 1, Math.floor(((i + 1) * filtered.length) / N));
+      const slice = filtered.slice(startIdx, endIdx);
+      if (slice.length === 0) continue;
+
+      const avgValue = Math.round(
+        slice.reduce((sum, item) => sum + Number(item.value), 0) / slice.length
+      );
+      const repItem = i === N - 1 ? slice[slice.length - 1] : slice[Math.floor(slice.length / 2)];
+      const repTs = parseInt(repItem.timestamp, 10);
+
+      aggregated.push({
+        timestamp: repTs.toString(),
+        value: avgValue,
+        timeFormatted: formatTimeLabel(repTs, showSeconds)
       });
-
-      const slotMid = slotStart + slotSize / 2;
-      const d = new Date(slotMid);
-
-      let timeFormatted = '';
-      if (isGreaterOrEqual60Min) {
-        const hours = d.getHours().toString().padStart(2, '0');
-        const minutes = d.getMinutes().toString().padStart(2, '0');
-        timeFormatted = `${hours}:${minutes}`;
-      } else {
-        timeFormatted = d.toLocaleTimeString([], {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit'
-        });
-      }
-
-      if (pointsInSlot.length > 0) {
-        const avg = Math.round(
-          pointsInSlot.reduce((sum, item) => sum + item.value, 0) / pointsInSlot.length
-        );
-        aggregated.push({
-          timestamp: slotMid.toString(),
-          value: avg,
-          timeFormatted
-        });
-      } else {
-        aggregated.push({
-          timestamp: slotMid.toString(),
-          value: null as any,
-          timeFormatted
-        });
-      }
     }
 
     return aggregated;
@@ -1120,7 +1137,7 @@ export default function Dashboard() {
         endTime = new Date(customEnd).getTime();
       }
     } else if (filterOption === 'live') {
-      startTime = Date.now() - 5 * 60 * 1000;
+      startTime = 0;
     }
 
     filtered = filtered.filter(item => {
@@ -2666,7 +2683,9 @@ export default function Dashboard() {
                         <Line
                           type="monotone"
                           dataKey="value"
+                          name="Kadar Gas (PPM)"
                           connectNulls={true}
+                          isAnimationActive={false}
                           stroke="#0284C7"
                           strokeWidth={2.5}
                           dot={{ r: 3, fill: '#0284C7', strokeWidth: 0 }}
@@ -3513,7 +3532,9 @@ export default function Dashboard() {
                       <Line
                         type="monotone"
                         dataKey="value"
+                        name="Kadar Gas (PPM)"
                         connectNulls={true}
+                        isAnimationActive={false}
                         stroke="#0284C7"
                         strokeWidth={4}
                         dot={{ r: 5, fill: '#0284C7', strokeWidth: 0 }}

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Database, Cpu, Check, ChevronRight, User, Plus, X, Home, Settings as SettingsIcon, MessageCircle, ShoppingBag, ShieldCheck } from 'lucide-react';
+import { Database, Cpu, Check, ChevronRight, User, Plus, X, Home, Settings as SettingsIcon, MessageCircle, ShoppingBag, ShieldCheck, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { api } from '../lib/api';
+import { api, DeviceOrder } from '../lib/api';
 
 export default function SelectDevice() {
   const navigate = useNavigate();
@@ -27,8 +27,57 @@ export default function SelectDevice() {
     (import.meta.env.VITE_ADMIN_WA_PHONE || '6285694813059').replace(/[^0-9]/g, '')
   );
   const [orderQty, setOrderQty] = useState<number>(1);
-  const [orderRequestedId, setOrderRequestedId] = useState<string>('');
+  const [orderRequestedIds, setOrderRequestedIds] = useState<string[]>(['']);
   const [orderNotes, setOrderNotes] = useState<string>('');
+  const [orderSubmitting, setOrderSubmitting] = useState<boolean>(false);
+  const [orderError, setOrderError] = useState<string>('');
+  const [orderSuccessMsg, setOrderSuccessMsg] = useState<string>('');
+  const [pendingOrders, setPendingOrders] = useState<DeviceOrder[]>([]);
+
+  const sanitizeRequestedId = (val: string) =>
+    val.toUpperCase().replace(/\s+/g, '-').replace(/[.$#[\]/]/g, '');
+
+  const updateOrderQty = (nextQty: number) => {
+    const clamped = Math.max(1, Math.min(50, Number.isNaN(nextQty) ? 1 : nextQty));
+    setOrderQty(clamped);
+    setOrderRequestedIds(prev => {
+      if (clamped === prev.length) return prev;
+      if (clamped > prev.length) {
+        return [...prev, ...Array(clamped - prev.length).fill('')];
+      }
+      return prev.slice(0, clamped);
+    });
+    setOrderError('');
+  };
+
+  const updateOrderRequestedId = (index: number, rawVal: string) => {
+    const sanitized = sanitizeRequestedId(rawVal);
+    setOrderRequestedIds(prev => {
+      const next = Array.from({ length: Math.max(orderQty, index + 1) }, (_, i) => prev[i] || '');
+      next[index] = sanitized;
+      return next;
+    });
+    setOrderError('');
+  };
+
+  useEffect(() => {
+    setOrderRequestedIds(prev => {
+      if (prev.length === orderQty) return prev;
+      if (orderQty > prev.length) {
+        return [...prev, ...Array(orderQty - prev.length).fill('')];
+      }
+      return prev.slice(0, orderQty);
+    });
+  }, [orderQty]);
+
+  const fetchUserPendingOrders = async (userEmail: string) => {
+    try {
+      const orders = await api.orders.list({ email: userEmail, status: 'pending' });
+      setPendingOrders(orders);
+    } catch (e) {
+      console.error('Error fetching user pending orders:', e);
+    }
+  };
 
   const fetchUserDevices = async (userEmail: string) => {
     try {
@@ -39,6 +88,7 @@ export default function SelectDevice() {
     } catch (e) {
       console.error('Error fetching user devices from MySQL:', e);
     }
+    fetchUserPendingOrders(userEmail);
   };
 
   useEffect(() => {
@@ -92,34 +142,78 @@ export default function SelectDevice() {
     }
   }, [navigate]);
 
-  const handleOpenOrderWhatsApp = (e: React.FormEvent) => {
+  const handleOpenOrderWhatsApp = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPhone = (adminWaPhone || '6285694813059').replace(/[^0-9]/g, '') || '6285694813059';
-    const cleanedReqId = orderRequestedId
-      .trim()
-      .toUpperCase()
-      .replace(/\s+/g, '-')
-      .replace(/[.$#[\]/]/g, '');
+    setOrderError('');
 
-    const lines = [
-      'Halo Admin CarbonSense, saya ingin memesan alat pemantau gas baru:',
-      '',
-      `• Nama Akun: ${username || '-'}`,
-      `• Email Akun (untuk aktivasi alat): ${email}`,
-      `• Jumlah Unit: ${orderQty} unit`,
-      `• Request Device ID: ${cleanedReqId || 'Otomatis dari Admin'}`,
-      `• Catatan / Alamat: ${orderNotes.trim() || '-'}`,
-      '',
-      'Mohon informasi total biaya dan proses pendaftaran perangkat ke akun saya. Terima kasih!'
-    ];
-
-    localStorage.setItem('cs_purchase_status', 'pending');
-    window.open(
-      `https://wa.me/${cleanPhone}?text=${encodeURIComponent(lines.join('\n'))}`,
-      '_blank',
-      'noopener,noreferrer'
+    const cleanedIds = Array.from({ length: orderQty }, (_, i) =>
+      sanitizeRequestedId(orderRequestedIds[i] || '').trim()
     );
-    setShowOrderModal(false);
+
+    // Check duplicate non-empty requested names within this order
+    const seen = new Set<string>();
+    for (const id of cleanedIds) {
+      if (!id) continue;
+      if (seen.has(id)) {
+        setOrderError(`Request nama alat "${id}" tidak boleh sama dalam satu pesanan.`);
+        return;
+      }
+      seen.add(id);
+    }
+
+    setOrderSubmitting(true);
+    try {
+      await api.orders.create({
+        userEmail: email,
+        quantity: orderQty,
+        requestedNames: cleanedIds,
+        notes: orderNotes.trim()
+      });
+
+      const cleanPhone = (adminWaPhone || '6285694813059').replace(/[^0-9]/g, '') || '6285694813059';
+      const requestLines =
+        orderQty === 1
+          ? [`• Request Device ID: ${cleanedIds[0] || 'Otomatis dari Admin (CS-DEV-xxx)'}`]
+          : [
+              '• Request Device ID per Unit:',
+              ...cleanedIds.map(
+                (name, idx) => `  ${idx + 1}. ${name || 'Otomatis dari Admin (CS-DEV-xxx)'}`
+              )
+            ];
+
+      const lines = [
+        'Halo Admin CarbonSense, saya ingin memesan alat pemantau gas baru:',
+        '',
+        `• Nama Akun: ${username || '-'}`,
+        `• Email Akun (untuk aktivasi alat): ${email}`,
+        `• Jumlah Unit: ${orderQty} unit`,
+        ...requestLines,
+        `• Catatan / Alamat: ${orderNotes.trim() || '-'}`,
+        '',
+        'Mohon informasi total biaya dan proses ACC pendaftaran perangkat ke akun saya. Terima kasih!'
+      ];
+
+      localStorage.setItem('cs_purchase_status', 'pending');
+      await fetchUserPendingOrders(email);
+
+      setOrderSuccessMsg(
+        `Pesanan ${orderQty} unit alat berhasil dikirim ke sistem Admin dan sedang menunggu ACC.`
+      );
+      setOrderQty(1);
+      setOrderRequestedIds(['']);
+      setOrderNotes('');
+      setShowOrderModal(false);
+
+      window.open(
+        `https://wa.me/${cleanPhone}?text=${encodeURIComponent(lines.join('\n'))}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+    } catch (err: any) {
+      setOrderError(err?.message || 'Gagal mengirim pesanan alat. Silakan coba lagi.');
+    } finally {
+      setOrderSubmitting(false);
+    }
   };
 
   const toggleSimpleMode = () => {
@@ -262,6 +356,43 @@ export default function SelectDevice() {
           {errorMsg && (
             <div className="mb-5 p-4 border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold rounded-2xl">
               {errorMsg}
+            </div>
+          )}
+
+          {orderSuccessMsg && (
+            <div className="mb-5 p-4 border border-[#86EFAC] bg-[#F0FDF4] text-[#15803D] text-xs font-semibold rounded-2xl flex items-start justify-between gap-2">
+              <span>{orderSuccessMsg}</span>
+              <button
+                type="button"
+                onClick={() => setOrderSuccessMsg('')}
+                className="text-[#15803D] hover:opacity-75 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {pendingOrders.length > 0 && (
+            <div className="mb-5 p-4 border border-[#FDE68A] bg-[#FFFBEB] rounded-2xl space-y-2">
+              <div className="flex items-center gap-2 text-[#B45309]">
+                <Clock className="w-4 h-4 shrink-0" />
+                <p className="text-xs font-extrabold">
+                  {pendingOrders.length} Pesanan Alat Menunggu ACC Admin
+                </p>
+              </div>
+              <p className="text-[11px] text-[#92400E] leading-relaxed">
+                Alat di bawah ini sudah masuk ke daftar Admin dan akan otomatis muncul di daftar perangkat aktif setelah di-ACC:
+              </p>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {pendingOrders.map((ord) => (
+                  <span
+                    key={ord.id}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-[#FCD34D] text-[#B45309] text-[11px] font-mono font-bold"
+                  >
+                    {ord.requestedName || 'Otomatis (CS-DEV-xxx)'} • Belum di-ACC
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 
@@ -673,12 +804,18 @@ export default function SelectDevice() {
               </div>
 
               <form onSubmit={handleOpenOrderWhatsApp} className="space-y-4">
+                {orderError && (
+                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs font-semibold">
+                    {orderError}
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-bold text-[#475569] mb-1.5">Jumlah Unit Alat</label>
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setOrderQty((q) => Math.max(1, q - 1))}
+                      onClick={() => updateOrderQty(orderQty - 1)}
                       className="w-10 h-10 rounded-xl border border-slate-300 bg-[#F9FAFB] hover:bg-slate-100 text-[#0F172A] font-extrabold text-base cursor-pointer"
                     >
                       −
@@ -688,12 +825,12 @@ export default function SelectDevice() {
                       min={1}
                       max={50}
                       value={orderQty}
-                      onChange={(e) => setOrderQty(Math.max(1, Math.min(50, Number(e.target.value) || 1)))}
+                      onChange={(e) => updateOrderQty(Number(e.target.value) || 1)}
                       className="w-20 text-center py-2 rounded-xl bg-[#F9FAFB] border border-slate-300 font-mono font-bold text-sm text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
                     />
                     <button
                       type="button"
-                      onClick={() => setOrderQty((q) => Math.min(50, q + 1))}
+                      onClick={() => updateOrderQty(orderQty + 1)}
                       className="w-10 h-10 rounded-xl border border-slate-300 bg-[#F9FAFB] hover:bg-slate-100 text-[#0F172A] font-extrabold text-base cursor-pointer"
                     >
                       +
@@ -703,22 +840,50 @@ export default function SelectDevice() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-[#475569] mb-1">
-                    Request Nama / Device ID Khusus <span className="font-normal text-slate-400">(Opsional)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={orderRequestedId}
-                    onChange={(e) =>
-                      setOrderRequestedId(
-                        e.target.value.toUpperCase().replace(/\s+/g, '-').replace(/[.$#[\]/]/g, '')
-                      )
-                    }
-                    placeholder="Contoh: CS-DAPUR-BUDI (kosongkan untuk ID otomatis)"
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs font-mono uppercase text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white"
-                  />
-                  <p className="text-[11px] text-[#475569] mt-1">
-                    Admin akan mengatur Device ID sesuai permintaan Anda dan menguncinya khusus untuk akun ini.
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-[#475569]">
+                      Request Nama / Device ID Khusus <span className="font-normal text-slate-400">(Opsional)</span>
+                    </label>
+                    {orderQty > 1 && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#0284C7] text-[10px] font-bold">
+                        {orderQty} Alat
+                      </span>
+                    )}
+                  </div>
+
+                  {orderQty === 1 ? (
+                    <input
+                      type="text"
+                      value={orderRequestedIds[0] || ''}
+                      onChange={(e) => updateOrderRequestedId(0, e.target.value)}
+                      placeholder="CS-DAPUR-01"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs font-mono uppercase text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white"
+                    />
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                      {Array.from({ length: orderQty }, (_, idx) => {
+                        const sampleRooms = ['DAPUR', 'KAMAR', 'RUANG', 'GARASI', 'GUDANG'];
+                        const samplePlaceholder = `CS-${sampleRooms[idx % sampleRooms.length]}-${String(idx + 1).padStart(2, '0')}`;
+                        return (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span className="w-16 shrink-0 px-2 py-2.5 rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] text-[#0284C7] text-[11px] font-bold text-center">
+                              Alat #{idx + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={orderRequestedIds[idx] || ''}
+                              onChange={(e) => updateOrderRequestedId(idx, e.target.value)}
+                              placeholder={samplePlaceholder}
+                              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs font-mono uppercase text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-[#475569] mt-1.5 leading-relaxed">
+                    Nama alat akan langsung masuk ke daftar Admin untuk di-ACC. Jika dikosongkan, Admin akan menambahkan nama otomatis (misal <span className="font-mono font-semibold">CS-DEV-xxx</span>).
                   </p>
                 </div>
 
@@ -730,17 +895,18 @@ export default function SelectDevice() {
                     rows={2}
                     value={orderNotes}
                     onChange={(e) => setOrderNotes(e.target.value)}
-                    placeholder="Contoh: Untuk dapur rumah, alamat Jl. Merdeka No. 10..."
+                    placeholder="Jl. Merdeka No. 10, Jakarta"
                     className="w-full px-3.5 py-2 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white resize-none"
                   />
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-3.5 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-extrabold text-xs transition-all cursor-pointer shadow-md shadow-[#16A34A]/25 flex items-center justify-center gap-2"
+                  disabled={orderSubmitting}
+                  className="w-full py-3.5 rounded-xl bg-[#16A34A] hover:bg-green-700 text-white font-extrabold text-xs transition-all cursor-pointer shadow-md shadow-[#16A34A]/25 flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <MessageCircle className="w-4 h-4" />
-                  <span>Lanjutkan Pesanan ke WhatsApp Admin</span>
+                  <span>{orderSubmitting ? 'Mengirim Pesanan...' : 'Lanjutkan Pesanan ke WhatsApp Admin'}</span>
                 </button>
               </form>
             </motion.div>

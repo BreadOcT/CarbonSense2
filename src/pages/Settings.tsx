@@ -4,12 +4,13 @@ import {
   ArrowLeft, Save, LogOut, Wind, Brain, Sparkles, Bed, Laptop, Home, User, Users,
   Minimize2, Maximize2, Flame, Activity, ShieldCheck, ShieldAlert,
   HelpCircle, UserX, Cigarette, Car, Lock, RotateCw, ExternalLink, ShieldOff,
-  Plus, Trash2, Phone, Cpu
+  Plus, Phone, Cpu
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'framer-motion';
 import { api } from '../lib/api';
+import { getStoredEmergencyContacts } from '../components/EmergencyContactsModal';
 
 interface EmergencyContact {
   name: string;
@@ -194,9 +195,9 @@ export default function Settings() {
       }
 
       const storedContacts =
-        (selectedDeviceId && localStorage.getItem(`cs_emergency_contacts_${selectedDeviceId}`)) ||
         (userEmail && localStorage.getItem(`cs_emergency_contacts_${userEmail}`)) ||
-        localStorage.getItem('cs_emergency_contacts');
+        localStorage.getItem('cs_emergency_contacts') ||
+        (selectedDeviceId && localStorage.getItem(`cs_emergency_contacts_${selectedDeviceId}`));
       if (storedContacts) {
         try {
           const parsedC = JSON.parse(storedContacts);
@@ -234,38 +235,20 @@ export default function Settings() {
     setCustomPolutanInput('');
   };
 
-  const handleContactChange = (idx: number, field: 'name' | 'phone', val: string) => {
-    setEmergencyContacts(prev => {
-      const next = [...prev];
-      next[idx] = { ...next[idx], [field]: val };
-      return next;
-    });
-  };
-
-  const handleAddContact = () => {
-    setEmergencyContacts(prev => [...prev, { name: '', phone: '+62' }]);
-  };
-
-  const handleRemoveContact = (idx: number) => {
-    if (emergencyContacts.length <= 1) return;
-    setEmergencyContacts(prev => prev.filter((_, i) => i !== idx));
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const finalLokasi = showCustomLokasi && customLokasi.trim() ? customLokasi.trim() : answers.lokasi;
-    const validContacts = emergencyContacts
-      .map(c => ({ name: c.name.trim() || 'Kontak Darurat', phone: c.phone.trim() }))
-      .filter(c => c.phone.length >= 5);
-    const finalContacts = validContacts.length > 0 ? validContacts : [{ name: 'Kontak Utama', phone: '+6281234567890' }];
+    const userEmail = localStorage.getItem('cs_user_email');
+    const existingContacts = getStoredEmergencyContacts(userEmail);
 
     const updatedProfile = {
       ...answers,
       deviceId: selectedDeviceId || undefined,
       lokasi: finalLokasi,
       rentan: answers.rentan || 'Tidak Ada',
-      wa_darurat: finalContacts[0].phone,
-      emergency_contacts: finalContacts
+      ...(existingContacts.length > 0
+        ? { wa_darurat: existingContacts[0].phone, emergency_contacts: existingContacts }
+        : {})
     };
 
     const user = auth.currentUser;
@@ -283,21 +266,16 @@ export default function Settings() {
       }
     }
 
-    const userEmail = localStorage.getItem('cs_user_email');
     if (selectedDeviceId) {
       localStorage.setItem(`cs_ai_personality_${selectedDeviceId}`, JSON.stringify(updatedProfile));
-      localStorage.setItem(`cs_emergency_contacts_${selectedDeviceId}`, JSON.stringify(finalContacts));
       localStorage.setItem(`cs_device_onboarding_completed_${selectedDeviceId}`, 'true');
     }
     localStorage.setItem('cs_ai_personality', JSON.stringify(updatedProfile));
-    localStorage.setItem('cs_emergency_contacts', JSON.stringify(finalContacts));
     if (userEmail) {
       localStorage.setItem(`cs_ai_personality_${userEmail}`, JSON.stringify(updatedProfile));
-      localStorage.setItem(`cs_emergency_contacts_${userEmail}`, JSON.stringify(finalContacts));
     }
 
     setAnswers(prev => ({ ...prev, lokasi: finalLokasi }));
-    setEmergencyContacts(finalContacts);
     setSaved(true);
   };
 
@@ -660,79 +638,38 @@ export default function Settings() {
               </div>
             </div>
 
-            {/* 7. Daftar Kontak WhatsApp untuk Peringatan Bahaya */}
-            <div className="p-4 sm:p-6 bg-white border-2 border-[#16A34A]/30 rounded-2xl sm:rounded-3xl shadow-sm">
+            {/* 7. Info Kontak WhatsApp Darurat (Dikelola di Profil Akun & Keamanan) */}
+            <div className="p-4 sm:p-6 bg-white border border-[#16A34A]/30 rounded-2xl sm:rounded-3xl shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-2">
                   <Phone className="w-4 h-4 text-[#16A34A] shrink-0" />
                   <h3 className="text-xs font-bold uppercase tracking-wider text-[#16A34A]">
-                    7. Daftar Kontak WhatsApp Darurat
+                    Kontak WhatsApp Darurat Akun
                   </h3>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#16A34A] text-[10px] font-bold shrink-0">
-                  {emergencyContacts.length} Kontak
-                </span>
-              </div>
-              <p className="text-xs text-[#475569] mb-4 leading-relaxed">
-                Tambahkan nomor WhatsApp pemilik rumah, anggota keluarga, atau teknisi yang akan menerima pesan darurat saat terjadi kebocoran gas.
-              </p>
-
-              <div className="space-y-3">
-                {emergencyContacts.map((contact, idx) => (
-                  <div key={idx} className="p-3.5 sm:p-4 rounded-2xl bg-[#F9FAFB] border border-slate-200 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[10px] font-mono uppercase tracking-wider text-[#0284C7] font-bold">
-                        Kontak Darurat #{idx + 1}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {emergencyContacts.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveContact(idx)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-3 h-3" /> Hapus
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[10px] font-semibold text-[#475569] mb-1">
-                          Nama Kontak (Misal: Suami / Ibu / Teknisi)
-                        </label>
-                        <input
-                          type="text"
-                          value={contact.name}
-                          onChange={(e) => handleContactChange(idx, 'name', e.target.value)}
-                          placeholder="Contoh: Ibu Sari"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-semibold text-[#475569] mb-1">
-                          Nomor WhatsApp (Gunakan +62 atau 08)
-                        </label>
-                        <input
-                          type="tel"
-                          value={contact.phone}
-                          onChange={(e) => handleContactChange(idx, 'phone', e.target.value)}
-                          placeholder="+6281234567890"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={handleAddContact}
-                  className="w-full py-3 rounded-2xl border border-dashed border-[#16A34A] text-[#16A34A] hover:bg-[#F0FDF4] text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                <Link
+                  to="/profile"
+                  className="text-xs font-bold text-[#0284C7] hover:underline"
                 >
-                  <Plus className="w-4 h-4" /> Tambah Kontak WhatsApp Baru
-                </button>
+                  Ubah di Profil Akun &amp; Keamanan &rarr;
+                </Link>
               </div>
+              <p className="text-xs text-[#475569] mb-3 leading-relaxed">
+                Pengubahan daftar kontak darurat WhatsApp kini dikelola terpusat di halaman <strong>Profil Akun &amp; Keamanan</strong> agar berlaku untuk seluruh perangkat Anda.
+              </p>
+              {emergencyContacts.length > 0 && (
+                <div className="space-y-1.5">
+                  {emergencyContacts.map((contact, idx) => (
+                    <div
+                      key={idx}
+                      className="flex flex-wrap items-center justify-between gap-1 px-3 py-2 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-xs"
+                    >
+                      <span className="font-bold text-[#0F172A]">{contact.name || `Kontak #${idx + 1}`}</span>
+                      <span className="font-mono font-semibold text-[#16A34A]">{contact.phone}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Submit Bar */}

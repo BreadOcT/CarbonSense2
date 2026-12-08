@@ -1,17 +1,27 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
-  User, Mail, Lock, LogOut, ArrowLeft, Check, AlertCircle, Save, Key, Shield, Phone
+  User, Mail, Lock, LogOut, ArrowLeft, Check, AlertCircle, Save, Key, Shield, Phone, Plus, Trash2
 } from 'lucide-react';
 import { motion } from 'framer-motion';
-import { api } from '../lib/api';
+import { api, EmergencyContactItem } from '../lib/api';
+import {
+  getStoredEmergencyContacts,
+  sanitizeEmergencyContacts,
+  saveEmergencyContactsLocally
+} from '../components/EmergencyContactsModal';
 
 export default function UserProfile() {
   const navigate = useNavigate();
 
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
-  const [emergencyContacts, setEmergencyContacts] = useState<{ name: string; phone: string }[]>([]);
+  const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContactItem[]>([
+    { name: '', phone: '' }
+  ]);
+  const [contactsSuccess, setContactsSuccess] = useState('');
+  const [contactsError, setContactsError] = useState('');
+  const [savingContacts, setSavingContacts] = useState(false);
 
   // Password states
   const [oldPassword, setOldPassword] = useState('');
@@ -45,20 +55,82 @@ export default function UserProfile() {
       setUsername(userEmail.split('@')[0]);
     }
 
-    const savedContacts =
-      localStorage.getItem(`cs_emergency_contacts_${userEmail}`) ||
-      localStorage.getItem('cs_emergency_contacts');
-    if (savedContacts) {
-      try {
-        const parsed = JSON.parse(savedContacts);
-        if (Array.isArray(parsed)) {
-          setEmergencyContacts(parsed);
-        }
-      } catch (e) {
-        console.error('Failed to parse emergency contacts:', e);
-      }
+    const localContacts = getStoredEmergencyContacts(userEmail);
+    if (localContacts.length > 0) {
+      setEmergencyContacts(localContacts);
     }
+
+    api.users
+      .getEmergencyContacts(userEmail)
+      .then(res => {
+        const dbContacts = sanitizeEmergencyContacts(res.emergencyContacts);
+        if (dbContacts.length > 0) {
+          setEmergencyContacts(dbContacts);
+          saveEmergencyContactsLocally(userEmail, dbContacts);
+        }
+      })
+      .catch(() => {
+        // Fallback to local contacts if backend temporarily unreachable
+      });
   }, [navigate]);
+
+  const handleContactChange = (index: number, field: 'name' | 'phone', val: string) => {
+    setContactsError('');
+    setContactsSuccess('');
+    setEmergencyContacts(prev => {
+      const next = [...prev];
+      next[index] = { ...next[index], [field]: val };
+      return next;
+    });
+  };
+
+  const handleAddContactRow = () => {
+    setContactsError('');
+    setContactsSuccess('');
+    setEmergencyContacts(prev => [...prev, { name: '', phone: '' }]);
+  };
+
+  const handleRemoveContactRow = (index: number) => {
+    if (emergencyContacts.length <= 1) return;
+    setContactsError('');
+    setContactsSuccess('');
+    setEmergencyContacts(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleSaveEmergencyContacts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setContactsSuccess('');
+    setContactsError('');
+
+    const validContacts = sanitizeEmergencyContacts(emergencyContacts);
+    if (validContacts.length === 0) {
+      setContactsError('Harap isi minimal 1 nomor WhatsApp darurat yang valid (minimal 8 digit angka).');
+      return;
+    }
+
+    setSavingContacts(true);
+    try {
+      let savedList = validContacts;
+      try {
+        const res = await api.users.updateEmergencyContacts({ email, contacts: validContacts });
+        if (Array.isArray(res.emergencyContacts) && res.emergencyContacts.length > 0) {
+          savedList = res.emergencyContacts;
+        }
+      } catch (apiErr: any) {
+        if (apiErr?.message && !apiErr.message.toLowerCase().includes('fetch')) {
+          throw apiErr;
+        }
+      }
+
+      saveEmergencyContactsLocally(email, savedList);
+      setEmergencyContacts(savedList);
+      setContactsSuccess('Kontak darurat WhatsApp berhasil diperbarui!');
+    } catch (err: any) {
+      setContactsError(err?.message || 'Gagal menyimpan kontak darurat.');
+    } finally {
+      setSavingContacts(false);
+    }
+  };
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,6 +198,9 @@ export default function UserProfile() {
       localStorage.removeItem('cs_ai_personality');
       localStorage.removeItem('cs_onboarding_answers');
       localStorage.removeItem('cs_purchase_status');
+      localStorage.removeItem('cs_emergency_contacts');
+      sessionStorage.removeItem('cs_skip_emergency_this_register');
+      sessionStorage.removeItem('cs_require_emergency_contact');
       navigate('/login');
     }, 600);
   };
@@ -248,41 +323,106 @@ export default function UserProfile() {
                 </div>
               </form>
 
-              {/* Emergency Contacts Summary Card */}
-              <div className="p-4 sm:p-6 bg-white border border-slate-200 rounded-2xl sm:rounded-3xl shadow-md">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              {/* Editable Emergency Contacts Card */}
+              <form
+                onSubmit={handleSaveEmergencyContacts}
+                className="p-4 sm:p-6 bg-white border-2 border-[#16A34A]/30 rounded-2xl sm:rounded-3xl shadow-md space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Phone className="w-4 h-4 text-[#16A34A] shrink-0" />
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#16A34A]">
-                      Daftar Kontak Darurat WhatsApp
+                      Kontak Darurat WhatsApp
                     </h3>
                   </div>
-                  <Link to="/settings" className="text-[11px] text-[#0284C7] font-bold hover:underline">
-                    Ubah di Pengaturan -&gt;
-                  </Link>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#DCFCE7] text-[#15803D] text-[10px] font-bold">
+                    {sanitizeEmergencyContacts(emergencyContacts).length} Nomor Aktif
+                  </span>
                 </div>
-                {emergencyContacts.length === 0 ? (
-                  <p className="text-xs text-[#475569]">
-                    Belum ada nomor WhatsApp darurat terdaftar.{' '}
-                    <Link to="/settings" className="text-[#0284C7] font-bold underline">
-                      Tambahkan sekarang
-                    </Link>
-                    .
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {emergencyContacts.map((c, idx) => (
-                      <div
-                        key={idx}
-                        className="flex flex-wrap items-center justify-between gap-1 p-2.5 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-xs"
-                      >
-                        <span className="font-bold text-[#0F172A]">{c.name || `Kontak #${idx + 1}`}</span>
-                        <span className="font-mono text-[#16A34A] font-semibold">{c.phone}</span>
-                      </div>
-                    ))}
+
+                <p className="text-xs text-[#475569] leading-relaxed">
+                  Nomor di bawah ini akan otomatis dihubungi saat kadar gas berbahaya terdeteksi. Anda dapat menambah atau mengubah kontak darurat kapan saja di sini.
+                </p>
+
+                {contactsSuccess && (
+                  <div className="p-3 border border-[#BBF7D0] bg-[#F0FDF4] text-[#16A34A] rounded-xl text-xs font-semibold flex items-center gap-2">
+                    <Check className="w-4 h-4 shrink-0" /> {contactsSuccess}
                   </div>
                 )}
-              </div>
+
+                {contactsError && (
+                  <div className="p-3 border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] rounded-xl text-xs font-semibold flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" /> {contactsError}
+                  </div>
+                )}
+
+                <div className="space-y-3">
+                  {emergencyContacts.map((contact, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#0284C7] font-bold">
+                          Kontak Darurat #{idx + 1}
+                        </span>
+                        {emergencyContacts.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveContactRow(idx)}
+                            className="text-[11px] text-[#DC2626] hover:underline font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Hapus
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+                            Nama Kontak
+                          </label>
+                          <input
+                            type="text"
+                            value={contact.name}
+                            onChange={(e) => handleContactChange(idx, 'name', e.target.value)}
+                            placeholder="Bpk. Budi"
+                            className="w-full px-3 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-xs text-[#0F172A] focus:outline-none focus:border-[#16A34A]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-[#475569] mb-1">
+                            Nomor WhatsApp
+                          </label>
+                          <input
+                            type="tel"
+                            value={contact.phone}
+                            onChange={(e) => handleContactChange(idx, 'phone', e.target.value)}
+                            placeholder="+6281234567890"
+                            className="w-full px-3 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#16A34A]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  <button
+                    type="button"
+                    onClick={handleAddContactRow}
+                    className="w-full py-2.5 rounded-xl border border-dashed border-[#16A34A] text-[#16A34A] hover:bg-[#F0FDF4] text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" /> Tambah Nomor WhatsApp Lain
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingContacts}
+                  className="w-full py-3 bg-[#16A34A] hover:bg-green-700 text-white font-extrabold text-xs rounded-xl transition-all shadow-md shadow-[#16A34A]/20 flex items-center justify-center gap-2 cursor-pointer active:scale-95 disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{savingContacts ? 'Menyimpan...' : 'Simpan Kontak Darurat'}</span>
+                </button>
+              </form>
 
               {/* Logout Card */}
               <div className="p-4 sm:p-6 bg-white border border-slate-200 rounded-2xl sm:rounded-3xl shadow-md">

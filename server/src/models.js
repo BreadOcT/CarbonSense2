@@ -27,6 +27,10 @@ export const User = sequelize.define('User', {
   role: {
     type: DataTypes.STRING,
     defaultValue: 'user' // 'user' or 'admin'
+  },
+  emergencyContacts: {
+    type: DataTypes.TEXT,
+    allowNull: true
   }
 });
 
@@ -81,5 +85,38 @@ export const TelemetryLog = sequelize.define('TelemetryLog', {
 }, {
   indexes: [
     { fields: ['deviceId', 'recordedAt'] }
+  ]
+});
+
+// Pending / Processed Device Order Model
+export const DeviceOrder = sequelize.define('DeviceOrder', {
+  id: {
+    type: DataTypes.INTEGER,
+    autoIncrement: true,
+    primaryKey: true
+  },
+  userEmail: {
+    type: DataTypes.STRING,
+    allowNull: false
+  },
+  requestedName: {
+    type: DataTypes.STRING,
+    allowNull: true
+  },
+  notes: {
+    type: DataTypes.TEXT,
+    allowNull: true
+  },
+  status: {
+    type: DataTypes.STRING,
+    defaultValue: 'pending' // 'pending', 'approved', 'rejected'
+  },
+  assignedDeviceId: {
+    type: DataTypes.STRING,
+    allowNull: true
+  }
+}, {
+  indexes: [
+    { fields: ['userEmail', 'status'] }
   ]
 });

@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import { initDb } from './db.js';
-import { User, Device, TelemetryLog } from './models.js';
+import { User, Device, TelemetryLog, DeviceOrder } from './models.js';
 
 dotenv.config();
 
@@ -41,6 +41,23 @@ const getAuthUserFromRequest = (req) => {
 const isAdminRequest = (req) => {
   const payload = getAuthUserFromRequest(req);
   return payload?.role === 'admin';
+};
+
+// Helper: Safely parse stored emergency contacts JSON array
+const parseEmergencyContacts = (raw) => {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(c => ({
+        name: String(c?.name || 'Kontak Darurat').trim() || 'Kontak Darurat',
+        phone: String(c?.phone || '').trim()
+      }))
+      .filter(c => c.phone.replace(/[^0-9]/g, '').length >= 6);
+  } catch {
+    return [];
+  }
 };
 
 // Helper: Sanitize & validate Device ID (Firebase RTDB safe: no . $ # [ ] / or spaces)
@@ -124,7 +141,13 @@ app.post('/api/auth/register', async (req, res) => {
     res.status(201).json({
       message: 'Registrasi berhasil.',
       token,
-      user: { id: user.id, username: user.username, email: user.email, role: user.role }
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        emergencyContacts: parseEmergencyContacts(user.emergencyContacts)
+      }
     });
   } catch (error) {
     console.error('Register error:', error);
@@ -155,7 +178,13 @@ app.post('/api/auth/login', async (req, res) => {
     res.json({
       message: 'Login berhasil.',
       token,
-      user: { id: user.id, username: user.username, email: user.email, role: user.role }
+      user: {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        role: user.role,
+        emergencyContacts: parseEmergencyContacts(user.emergencyContacts)
+      }
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -606,6 +635,280 @@ app.delete('/api/devices/:id', async (req, res) => {
   }
 });
 
+// ==================== DEVICE ORDER ROUTES ====================
+
+// Helper: Sync newly approved/created device to Firebase RTDB
+const syncNewDeviceToFirebase = async (finalId, status, userEmail) => {
+  try {
+    const dbUrl = "https://carbonsense-iot-default-rtdb.asia-southeast1.firebasedatabase.app";
+    await fetch(`${dbUrl}/${encodeURIComponent(finalId)}.json`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nilai_ppm: '--',
+        status: status || 'Offline',
+        userEmail: userEmail || '',
+        lastActive: 'Belum Aktif',
+        ping: 0
+      })
+    });
+  } catch (fbErr) {
+    console.error('Failed to sync new device to Firebase RTDB REST:', fbErr.message);
+  }
+};
+
+// Helper: Approve a single DeviceOrder record and create the Device
+const approveSingleDeviceOrder = async (order) => {
+  const allDevices = await Device.findAll({ attributes: ['id'] });
+  const existingIdsUpper = new Set(allDevices.map(d => String(d.id).toUpperCase()));
+
+  let finalId = sanitizeDeviceId(order.requestedName);
+  if (finalId) {
+    if (existingIdsUpper.has(finalId.toUpperCase())) {
+      const err = new Error(`Device ID "${finalId}" sudah terdaftar di sistem.`);
+      err.statusCode = 400;
+      throw err;
+    }
+  } else {
+    finalId = await generateNextUniqueDeviceId();
+  }
+
+  const device = await Device.create({
+    id: finalId,
+    userEmail: order.userEmail,
+    status: 'Offline',
+    ppm: '--',
+    lastActive: 'Belum Aktif'
+  });
+
+  await syncNewDeviceToFirebase(finalId, 'Offline', order.userEmail);
+
+  order.status = 'approved';
+  order.assignedDeviceId = finalId;
+  await order.save();
+
+  return { order, device };
+};
+
+// List Device Orders (Admin sees all; user filters by email; optional status filter)
+app.get('/api/device-orders', async (req, res) => {
+  try {
+    const { email, status } = req.query;
+    const where = {};
+    if (email) where.userEmail = String(email).trim();
+    if (status) where.status = String(status).trim();
+
+    const orders = await DeviceOrder.findAll({
+      where,
+      order: [['id', 'ASC']]
+    });
+    res.json(orders);
+  } catch (error) {
+    console.error('Get device orders error:', error);
+    res.status(500).json({ error: 'Gagal memuat data pesanan alat.' });
+  }
+});
+
+// Create Device Orders (from User Order Modal — 1..50 units, each with optional requestedName)
+app.post('/api/device-orders', async (req, res) => {
+  try {
+    const { userEmail, quantity, requestedNames, notes } = req.body;
+    const authPayload = getAuthUserFromRequest(req);
+
+    const cleanedEmail = String(
+      (authPayload && authPayload.role !== 'admin' && authPayload.email) ? authPayload.email : (userEmail || '')
+    ).trim();
+
+    if (!cleanedEmail) {
+      return res.status(400).json({ error: 'Email pengguna wajib diisi.' });
+    }
+
+    const targetUser = await User.findOne({ where: { email: cleanedEmail } });
+    if (!targetUser) {
+      return res.status(404).json({ error: `Akun pengguna "${cleanedEmail}" tidak ditemukan.` });
+    }
+
+    const qty = Math.max(1, Math.min(50, parseInt(quantity, 10) || (Array.isArray(requestedNames) ? requestedNames.length : 1) || 1));
+    const rawNames = Array.isArray(requestedNames) ? requestedNames : [];
+    const normalizedNames = Array.from({ length: qty }, (_, idx) => {
+      const cleaned = sanitizeDeviceId(rawNames[idx] || '');
+      return cleaned || null;
+    });
+
+    // Check duplicate non-empty requested names within the same order
+    const seenInOrder = new Set();
+    for (const name of normalizedNames) {
+      if (!name) continue;
+      if (seenInOrder.has(name)) {
+        return res.status(400).json({
+          error: `Request nama alat "${name}" tidak boleh sama dalam satu pesanan.`
+        });
+      }
+      seenInOrder.add(name);
+    }
+
+    // Check collisions against already-registered devices and other pending orders
+    if (seenInOrder.size > 0) {
+      const [allDevices, allPendingOrders] = await Promise.all([
+        Device.findAll({ attributes: ['id'] }),
+        DeviceOrder.findAll({ where: { status: 'pending' }, attributes: ['requestedName'] })
+      ]);
+
+      const existingDeviceIds = new Set(allDevices.map(d => String(d.id).toUpperCase()));
+      const existingPendingNames = new Set(
+        allPendingOrders
+          .map(o => sanitizeDeviceId(o.requestedName))
+          .filter(Boolean)
+      );
+
+      for (const name of seenInOrder) {
+        if (existingDeviceIds.has(name)) {
+          return res.status(400).json({
+            error: `Nama/Device ID "${name}" sudah digunakan oleh perangkat lain. Silakan pilih nama lain.`
+          });
+        }
+        if (existingPendingNames.has(name)) {
+          return res.status(400).json({
+            error: `Nama/Device ID "${name}" sedang menunggu ACC pada pesanan lain. Silakan pilih nama lain.`
+          });
+        }
+      }
+    }
+
+    const cleanedNotes = notes ? String(notes).trim() : null;
+    const rowsToCreate = normalizedNames.map(reqName => ({
+      userEmail: cleanedEmail,
+      requestedName: reqName,
+      notes: cleanedNotes,
+      status: 'pending'
+    }));
+
+    const createdOrders = await DeviceOrder.bulkCreate(rowsToCreate);
+    res.status(201).json({
+      message: `${createdOrders.length} pesanan alat berhasil dikirim dan menunggu ACC Admin.`,
+      orders: createdOrders
+    });
+  } catch (error) {
+    console.error('Create device orders error:', error);
+    res.status(500).json({ error: 'Gagal menyimpan pesanan alat.' });
+  }
+});
+
+// Approve all pending Device Orders for a specific user (Admin only)
+app.post('/api/device-orders/approve-user', async (req, res) => {
+  try {
+    if (!isAdminRequest(req)) {
+      return res.status(403).json({ error: 'Hanya Admin yang dapat meng-ACC pesanan alat.' });
+    }
+
+    const { userEmail } = req.body;
+    const cleanedEmail = String(userEmail || '').trim();
+    if (!cleanedEmail) {
+      return res.status(400).json({ error: 'Email pengguna wajib diisi.' });
+    }
+
+    const pendingOrders = await DeviceOrder.findAll({
+      where: { userEmail: cleanedEmail, status: 'pending' },
+      order: [['id', 'ASC']]
+    });
+
+    if (pendingOrders.length === 0) {
+      return res.status(404).json({ error: 'Tidak ada pesanan alat yang menunggu ACC untuk pengguna ini.' });
+    }
+
+    const approvedDevices = [];
+    const failedOrders = [];
+
+    for (const order of pendingOrders) {
+      try {
+        const { device } = await approveSingleDeviceOrder(order);
+        approvedDevices.push(device);
+      } catch (err) {
+        failedOrders.push({
+          orderId: order.id,
+          requestedName: order.requestedName,
+          error: err.message
+        });
+      }
+    }
+
+    if (approvedDevices.length === 0 && failedOrders.length > 0) {
+      return res.status(400).json({
+        error: failedOrders[0].error || 'Gagal meng-ACC pesanan alat.',
+        failedOrders
+      });
+    }
+
+    res.json({
+      message: `${approvedDevices.length} alat berhasil di-ACC dan ditambahkan ke akun ${cleanedEmail}.`,
+      approvedDevices,
+      failedOrders
+    });
+  } catch (error) {
+    console.error('Bulk approve user device orders error:', error);
+    res.status(500).json({ error: 'Gagal meng-ACC pesanan alat.' });
+  }
+});
+
+// Approve a single Device Order (Admin only)
+app.post('/api/device-orders/:id/approve', async (req, res) => {
+  try {
+    if (!isAdminRequest(req)) {
+      return res.status(403).json({ error: 'Hanya Admin yang dapat meng-ACC pesanan alat.' });
+    }
+
+    const { id } = req.params;
+    const order = await DeviceOrder.findByPk(id);
+    if (!order) {
+      return res.status(404).json({ error: 'Pesanan alat tidak ditemukan.' });
+    }
+    if (order.status !== 'pending') {
+      return res.status(400).json({ error: 'Pesanan alat ini sudah diproses sebelumnya.' });
+    }
+
+    const targetUser = await User.findOne({ where: { email: order.userEmail } });
+    if (!targetUser) {
+      return res.status(400).json({ error: `Akun pengguna "${order.userEmail}" tidak ditemukan.` });
+    }
+
+    const { device } = await approveSingleDeviceOrder(order);
+    res.json({
+      message: `Alat "${device.id}" berhasil di-ACC untuk ${order.userEmail}.`,
+      order,
+      device
+    });
+  } catch (error) {
+    console.error('Approve device order error:', error);
+    res.status(error.statusCode || 500).json({ error: error.message || 'Gagal meng-ACC pesanan alat.' });
+  }
+});
+
+// Reject a single Device Order (Admin only)
+app.post('/api/device-orders/:id/reject', async (req, res) => {
+  try {
+    if (!isAdminRequest(req)) {
+      return res.status(403).json({ error: 'Hanya Admin yang dapat menolak pesanan alat.' });
+    }
+
+    const { id } = req.params;
+    const order = await DeviceOrder.findByPk(id);
+    if (!order) {
+      return res.status(404).json({ error: 'Pesanan alat tidak ditemukan.' });
+    }
+    if (order.status !== 'pending') {
+      return res.status(400).json({ error: 'Pesanan alat ini sudah diproses sebelumnya.' });
+    }
+
+    order.status = 'rejected';
+    await order.save();
+
+    res.json({ message: 'Pesanan alat telah ditolak.', order });
+  } catch (error) {
+    console.error('Reject device order error:', error);
+    res.status(500).json({ error: 'Gagal menolak pesanan alat.' });
+  }
+});
+
 // AI Recommendation Proxy Route (Keeps API key secure in backend env)
 app.post('/api/ai/recommendation', async (req, res) => {
   try {
@@ -845,6 +1148,53 @@ app.post('/api/whatsapp/emergency', async (req, res) => {
   } catch (error) {
     console.error('WhatsApp Gateway emergency dispatch error:', error);
     res.status(500).json({ error: 'Gagal memproses pengiriman WhatsApp Gateway darurat.' });
+  }
+});
+
+// Get User Emergency Contacts
+app.get('/api/users/emergency-contacts', async (req, res) => {
+  try {
+    const { email } = req.query;
+    if (!email) {
+      return res.status(400).json({ error: 'Email pengguna wajib disertakan.' });
+    }
+    const user = await User.findOne({ where: { email: String(email).trim() } });
+    if (!user) {
+      return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+    }
+    res.json({ emergencyContacts: parseEmergencyContacts(user.emergencyContacts) });
+  } catch (error) {
+    console.error('Get emergency contacts error:', error);
+    res.status(500).json({ error: 'Gagal memuat kontak darurat pengguna.' });
+  }
+});
+
+// Update User Emergency Contacts
+app.put('/api/users/emergency-contacts', async (req, res) => {
+  try {
+    const { email, contacts } = req.body;
+    if (!email) {
+      return res.status(400).json({ error: 'Email pengguna wajib dikirim.' });
+    }
+    const user = await User.findOne({ where: { email: String(email).trim() } });
+    if (!user) {
+      return res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+    }
+    const validContacts = parseEmergencyContacts(contacts);
+    if (validContacts.length === 0) {
+      return res.status(400).json({
+        error: 'Harap masukkan minimal 1 nomor WhatsApp darurat yang valid.'
+      });
+    }
+    user.emergencyContacts = JSON.stringify(validContacts);
+    await user.save();
+    res.json({
+      message: 'Kontak darurat WhatsApp berhasil disimpan.',
+      emergencyContacts: validContacts
+    });
+  } catch (error) {
+    console.error('Update emergency contacts error:', error);
+    res.status(500).json({ error: 'Terjadi kesalahan pada server saat menyimpan kontak darurat.' });
   }
 });
 

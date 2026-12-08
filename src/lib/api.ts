@@ -28,11 +28,28 @@ export interface Device {
   lastActive: string;
 }
 
+export interface DeviceOrder {
+  id: number;
+  userEmail: string;
+  requestedName: string | null;
+  notes?: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  assignedDeviceId?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface EmergencyContactItem {
+  name: string;
+  phone: string;
+}
+
 export interface User {
   id: number;
   username: string;
   email: string;
   role: 'user' | 'admin';
+  emergencyContacts?: EmergencyContactItem[];
 }
 
 interface AuthResponse {
@@ -183,6 +200,25 @@ export const api = {
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Gagal memperbarui password.');
       return body;
+    },
+    async getEmergencyContacts(email: string): Promise<{ emergencyContacts: EmergencyContactItem[] }> {
+      const res = await fetch(`${API_BASE_URL}/api/users/emergency-contacts?email=${encodeURIComponent(email)}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal memuat kontak darurat.');
+      return body;
+    },
+    async updateEmergencyContacts(data: {
+      email: string;
+      contacts: EmergencyContactItem[];
+    }): Promise<{ message: string; emergencyContacts: EmergencyContactItem[] }> {
+      const res = await fetch(`${API_BASE_URL}/api/users/emergency-contacts`, {
+        method: 'PUT',
+        headers: getUserHeaders(),
+        body: JSON.stringify(data)
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal menyimpan kontak darurat.');
+      return body;
     }
   },
   ai: {
@@ -226,6 +262,70 @@ export const api = {
       const res = await fetch(`${API_BASE_URL}/api/config/admin-whatsapp`);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Gagal memuat kontak WhatsApp Admin.');
+      return body;
+    }
+  },
+  orders: {
+    async list(params?: { email?: string; status?: string }): Promise<DeviceOrder[]> {
+      const search = new URLSearchParams();
+      if (params?.email) search.set('email', params.email);
+      if (params?.status) search.set('status', params.status);
+      const qs = search.toString();
+      const url = qs ? `${API_BASE_URL}/api/device-orders?${qs}` : `${API_BASE_URL}/api/device-orders`;
+      const res = await fetch(url);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal memuat data pesanan alat.');
+      return body;
+    },
+
+    async create(data: {
+      userEmail: string;
+      quantity: number;
+      requestedNames: string[];
+      notes?: string;
+    }): Promise<{ message: string; orders: DeviceOrder[] }> {
+      const res = await fetch(`${API_BASE_URL}/api/device-orders`, {
+        method: 'POST',
+        headers: getUserHeaders(),
+        body: JSON.stringify(data)
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal mengirim pesanan alat.');
+      return body;
+    },
+
+    async approve(orderId: number): Promise<{ message: string; order: DeviceOrder; device: Device }> {
+      const res = await fetch(`${API_BASE_URL}/api/device-orders/${orderId}/approve`, {
+        method: 'POST',
+        headers: getAdminHeaders()
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal meng-ACC pesanan alat.');
+      return body;
+    },
+
+    async approveUser(userEmail: string): Promise<{
+      message: string;
+      approvedDevices: Device[];
+      failedOrders: { orderId: number; requestedName: string | null; error: string }[];
+    }> {
+      const res = await fetch(`${API_BASE_URL}/api/device-orders/approve-user`, {
+        method: 'POST',
+        headers: getAdminHeaders(),
+        body: JSON.stringify({ userEmail })
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal meng-ACC semua pesanan alat.');
+      return body;
+    },
+
+    async reject(orderId: number): Promise<{ message: string; order: DeviceOrder }> {
+      const res = await fetch(`${API_BASE_URL}/api/device-orders/${orderId}/reject`, {
+        method: 'POST',
+        headers: getAdminHeaders()
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Gagal menolak pesanan alat.');
       return body;
     }
   }

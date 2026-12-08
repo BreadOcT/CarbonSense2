@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
-import { Activity, Cpu, Users, ArrowLeft, Plus, Code, QrCode, X, Copy, CheckCircle2, UserPlus, Search, Trash2, Edit, RefreshCw, Lock } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Activity, Cpu, Users, ArrowLeft, Plus, Code, QrCode, X, Copy, CheckCircle2, UserPlus, Search, Trash2, Edit, RefreshCw, Lock, AlertTriangle, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { api } from '../lib/api';
+import { api, DeviceOrder } from '../lib/api';
 import { ref, set, update, onValue } from 'firebase/database';
 import { rtdb } from '../lib/firebase';
 
@@ -133,8 +133,16 @@ export default function AdminDashboard() {
   const navigate = useNavigate();
   const [devices, setDevices] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<DeviceOrder[]>([]);
+  const [orderActionLoading, setOrderActionLoading] = useState<Record<string, boolean>>({});
+  const [orderActionNotice, setOrderActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [, setLoading] = useState(true);
   const [firebaseData, setFirebaseData] = useState<Record<string, any>>({});
+  const prevFirebaseSnapshotRef = useRef<Record<string, { ping: any; ppm: any }> | null>(null);
+  const [liveHeartbeats, setLiveHeartbeats] = useState<Record<string, number>>({});
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+
+  const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 menit tanpa aktivitas dianggap Offline
 
   const handleLogout = () => {
     localStorage.removeItem('cs_admin_token');
@@ -147,9 +155,37 @@ export default function AdminDashboard() {
     const unsubscribe = onValue(
       rootRef,
       (snapshot) => {
-        const data = snapshot.val();
-        if (data) {
-          setFirebaseData(data);
+        const data = snapshot.val() || {};
+        setFirebaseData(data);
+
+        const prevMap = prevFirebaseSnapshotRef.current;
+        const nextMap: Record<string, { ping: any; ppm: any }> = {};
+        const now = Date.now();
+        const updatedHeartbeats: Record<string, number> = {};
+
+        for (const [devId, val] of Object.entries<any>(data)) {
+          if (!val || typeof val !== 'object') continue;
+          const curPing = val.ping;
+          const curPpm = val.nilai_ppm !== undefined ? val.nilai_ppm : val.ppm;
+          nextMap[devId] = { ping: curPing, ppm: curPpm };
+
+          // Hitung sebagai heartbeat aktif hanya jika ping atau nilai_ppm benar-benar berubah setelah load awal
+          if (prevMap !== null) {
+            const prev = prevMap[devId];
+            const fbStatusLower = String(val.status || '').trim().toLowerCase();
+            const changed =
+              !prev ||
+              (curPing !== undefined && curPing !== prev.ping) ||
+              (curPpm !== undefined && curPpm !== '--' && curPpm !== prev.ppm);
+            if (changed && fbStatusLower !== 'offline') {
+              updatedHeartbeats[devId] = now;
+            }
+          }
+        }
+
+        prevFirebaseSnapshotRef.current = nextMap;
+        if (Object.keys(updatedHeartbeats).length > 0) {
+          setLiveHeartbeats(prev => ({ ...prev, ...updatedHeartbeats }));
         }
       },
       (err) => {
@@ -159,16 +195,54 @@ export default function AdminDashboard() {
     return () => unsubscribe();
   }, []);
 
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
   const getDeviceStatus = (dev: any) => {
     if (dev.status === 'Menunggu Bind') return 'Menunggu Bind';
+
     const fbDev = firebaseData[dev.id];
-    if (fbDev && fbDev.status !== undefined && fbDev.nilai_ppm !== undefined && fbDev.nilai_ppm !== '--') {
-      const fbStatus = fbDev.status;
-      if (fbStatus === 'bahaya' || fbStatus === 'Warning') return 'Warning';
-      if (fbStatus === 'aman' || fbStatus === 'Online') return 'Online';
-      return fbStatus || dev.status;
+    const fbStatusRaw = fbDev?.status !== undefined ? String(fbDev.status).trim() : '';
+    const fbStatusLower = fbStatusRaw.toLowerCase();
+    const lastHeartbeat = liveHeartbeats[dev.id];
+    const hasLiveHeartbeat = Boolean(lastHeartbeat && nowTick - lastHeartbeat <= INACTIVITY_TIMEOUT_MS);
+
+    // 1. Jika perangkat benar-benar mengirim heartbeat live via Firebase RTDB
+    if (hasLiveHeartbeat && fbStatusLower !== 'offline') {
+      const rawPpm = fbDev?.nilai_ppm !== undefined ? fbDev.nilai_ppm : fbDev?.ppm;
+      const numericPpm = rawPpm !== undefined && rawPpm !== '--' ? Number(rawPpm) : NaN;
+      if (
+        fbStatusLower === 'bahaya' ||
+        fbStatusLower === 'warning' ||
+        (!isNaN(numericPpm) && numericPpm > 1200)
+      ) {
+        return 'Warning';
+      }
+      return 'Online';
     }
-    return dev.status;
+
+    // 2. Tidak ada heartbeat live: jangan timpa status Offline dengan data lama di Firebase
+    if (dev.status === 'Offline' || fbStatusLower === 'offline') {
+      return 'Offline';
+    }
+
+    // 3. Pertahankan status Warning yang tercatat di database
+    if (dev.status === 'Warning') {
+      return 'Warning';
+    }
+
+    // 4. Status database Online tanpa heartbeat live: jika sudah > 5 menit tanpa update, anggap Offline
+    if (dev.status === 'Online') {
+      const updatedAtMs = dev.updatedAt ? new Date(dev.updatedAt).getTime() : NaN;
+      if (!isNaN(updatedAtMs) && nowTick - updatedAtMs > INACTIVITY_TIMEOUT_MS) {
+        return 'Offline';
+      }
+      return 'Online';
+    }
+
+    return dev.status || 'Offline';
   };
 
   const getDevicePPM = (dev: any) => {
@@ -190,12 +264,14 @@ export default function AdminDashboard() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      const [devicesData, usersData] = await Promise.all([
+      const [devicesData, usersData, ordersData] = await Promise.all([
         api.devices.list(),
-        api.users.list()
+        api.users.list(),
+        api.orders.list({ status: 'pending' }).catch(() => [] as DeviceOrder[])
       ]);
       setDevices(devicesData);
       setUsers(usersData);
+      setPendingOrders(ordersData);
     } catch (err) {
       console.error('Error fetching dashboard data:', err);
     } finally {
@@ -431,21 +507,134 @@ export default function AdminDashboard() {
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleApproveOrder = async (order: DeviceOrder) => {
+    const key = `order-${order.id}`;
+    setOrderActionLoading(prev => ({ ...prev, [key]: true }));
+    setOrderActionNotice(null);
+    try {
+      const res = await api.orders.approve(order.id);
+      await fetchData();
+      setOrderActionNotice({
+        type: 'success',
+        text: res.message || `Alat "${res.device.id}" berhasil di-ACC untuk ${order.userEmail}.`
+      });
+    } catch (err: any) {
+      setOrderActionNotice({
+        type: 'error',
+        text: err?.message || 'Gagal meng-ACC pesanan alat.'
+      });
+    } finally {
+      setOrderActionLoading(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const handleApproveAllUserOrders = async (userEmail: string) => {
+    const key = `user-${userEmail}`;
+    setOrderActionLoading(prev => ({ ...prev, [key]: true }));
+    setOrderActionNotice(null);
+    try {
+      const res = await api.orders.approveUser(userEmail);
+      await fetchData();
+      const extraWarn =
+        res.failedOrders && res.failedOrders.length > 0
+          ? ` (${res.failedOrders.length} gagal: ${res.failedOrders[0].error})`
+          : '';
+      setOrderActionNotice({
+        type: 'success',
+        text: `${res.message}${extraWarn}`
+      });
+    } catch (err: any) {
+      setOrderActionNotice({
+        type: 'error',
+        text: err?.message || 'Gagal meng-ACC semua pesanan alat.'
+      });
+    } finally {
+      setOrderActionLoading(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const handleRejectOrder = async (order: DeviceOrder) => {
+    const key = `order-${order.id}`;
+    setOrderActionLoading(prev => ({ ...prev, [key]: true }));
+    setOrderActionNotice(null);
+    try {
+      await api.orders.reject(order.id);
+      await fetchData();
+      setOrderActionNotice({
+        type: 'success',
+        text: `Pesanan "${order.requestedName || 'Otomatis CS-DEV-xxx'}" dari ${order.userEmail} telah ditolak.`
+      });
+    } catch (err: any) {
+      setOrderActionNotice({
+        type: 'error',
+        text: err?.message || 'Gagal menolak pesanan alat.'
+      });
+    } finally {
+      setOrderActionLoading(prev => ({ ...prev, [key]: false }));
+    }
+  };
+
+  // Pre-compute sequential default ID previews (CS-DEV-xxx) for pending orders without requestedName
+  const defaultPreviewIdMap: Record<number, string> = (() => {
+    const map: Record<number, string> = {};
+    const takenIds = new Set(devices.map(d => String(d.id || '').toUpperCase()));
+    let maxNum = 0;
+    for (const id of takenIds) {
+      const match = id.match(/^CS-DEV-(\d+)$/);
+      if (match) {
+        const num = parseInt(match[1], 10);
+        if (!isNaN(num) && num > maxNum) maxNum = num;
+      }
+    }
+    let nextNum = maxNum + 1;
+    for (const ord of pendingOrders) {
+      if (!ord.requestedName) {
+        let candidate = `CS-DEV-${String(nextNum).padStart(3, '0')}`;
+        while (takenIds.has(candidate)) {
+          nextNum += 1;
+          candidate = `CS-DEV-${String(nextNum).padStart(3, '0')}`;
+        }
+        map[ord.id] = candidate;
+        takenIds.add(candidate);
+        nextNum += 1;
+      }
+    }
+    return map;
+  })();
+
+  const pendingUserCount = new Set(pendingOrders.map(o => o.userEmail)).size;
+
   const filteredUsers = users.filter(
     u =>
       u.email.toLowerCase().includes(userSearchQuery.toLowerCase()) ||
       u.username.toLowerCase().includes(userSearchQuery.toLowerCase())
   );
 
-  const displayedUsers = users.filter(u => {
-    const searchLower = searchQuery.toLowerCase();
-    const matchesUser =
-      u.email.toLowerCase().includes(searchLower) || u.username.toLowerCase().includes(searchLower);
-    const matchesDevice = devices.some(
-      d => d.userEmail === u.email && d.id.toLowerCase().includes(searchLower)
-    );
-    return matchesUser || matchesDevice;
-  });
+  const displayedUsers = users
+    .filter(u => {
+      const searchLower = searchQuery.toLowerCase();
+      const matchesUser =
+        u.email.toLowerCase().includes(searchLower) || u.username.toLowerCase().includes(searchLower);
+      const matchesDevice = devices.some(
+        d => d.userEmail === u.email && d.id.toLowerCase().includes(searchLower)
+      );
+      const matchesPendingOrder = pendingOrders.some(
+        o =>
+          o.userEmail === u.email &&
+          (
+            (o.requestedName || defaultPreviewIdMap[o.id] || 'cs-dev').toLowerCase().includes(searchLower) ||
+            'belum di-acc'.includes(searchLower)
+          )
+      );
+      return matchesUser || matchesDevice || matchesPendingOrder;
+    })
+    .sort((a, b) => {
+      const aPending = pendingOrders.filter(o => o.userEmail === a.email).length;
+      const bPending = pendingOrders.filter(o => o.userEmail === b.email).length;
+      if (aPending > 0 && bPending === 0) return -1;
+      if (bPending > 0 && aPending === 0) return 1;
+      return 0;
+    });
 
   const displayedDevices = (
     currentView === 'warning_devices'
@@ -523,11 +712,23 @@ export default function AdminDashboard() {
             whileTap={{ scale: 0.98 }}
             onClick={() => setCurrentView('users')}
             className={`p-6 bg-white border-2 rounded-3xl cursor-pointer transition-all relative overflow-hidden shadow-sm ${
-              currentView === 'users' ? 'border-[#0284C7]' : 'border-slate-200'
+              currentView === 'users'
+                ? 'border-[#0284C7]'
+                : pendingOrders.length > 0
+                ? 'border-[#F59E0B]'
+                : 'border-slate-200'
             }`}
           >
-            <div className="w-11 h-11 rounded-2xl bg-[#E0F2FE] flex items-center justify-center mb-3 text-[#0284C7]">
-              <Users className="w-6 h-6" />
+            <div className="flex items-start justify-between gap-2 mb-3">
+              <div className="w-11 h-11 rounded-2xl bg-[#E0F2FE] flex items-center justify-center text-[#0284C7]">
+                <Users className="w-6 h-6" />
+              </div>
+              {pendingOrders.length > 0 && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] text-[10px] font-extrabold">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  {pendingOrders.length} Belum di-ACC
+                </span>
+              )}
             </div>
             <p className="text-3xl font-black text-[#0284C7]">{users.length}</p>
             <p className="text-xs text-[#475569] font-bold mt-1">Pengguna Terdaftar</p>
@@ -569,52 +770,201 @@ export default function AdminDashboard() {
               className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-md"
             >
               <div className="p-4 sm:p-6 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-                <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A]">
-                  Daftar Pengguna Terdaftar &amp; Perangkatnya
-                </h2>
-                <div className="relative w-full sm:w-72">
-                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#475569]" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-9 py-2.5 sm:py-2 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white transition-colors text-base sm:text-xs text-[#0F172A]"
-                    placeholder="Cari pengguna, email, device..."
-                  />
-                  {searchQuery && (
-                    <button
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#475569] hover:text-[#0F172A] cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A]">
+                    Daftar Pengguna Terdaftar &amp; Perangkatnya
+                  </h2>
+                  {pendingOrders.length > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] text-[11px] font-extrabold">
+                      <AlertTriangle className="w-3 h-3" />
+                      {pendingOrders.length} Pesanan Masuk
+                    </span>
                   )}
                 </div>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={fetchData}
+                    className="p-2.5 sm:p-2 rounded-xl border border-slate-300 bg-[#F9FAFB] hover:bg-white hover:border-[#0284C7] text-[#475569] hover:text-[#0284C7] transition-colors cursor-pointer shrink-0"
+                    title="Muat ulang daftar & pesanan masuk"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                  </button>
+                  <div className="relative flex-1 sm:w-72">
+                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#475569]" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full pl-10 pr-9 py-2.5 sm:py-2 bg-[#F9FAFB] border border-slate-300 rounded-xl focus:outline-none focus:border-[#0284C7] focus:bg-white transition-colors text-base sm:text-xs text-[#0F172A]"
+                      placeholder="Cari pengguna, email, device..."
+                    />
+                    {searchQuery && (
+                      <button
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
+
+              {/* Inline Warning Banner for Unapproved Device Orders (No Modal) */}
+              {pendingOrders.length > 0 && (
+                <div className="px-4 sm:px-6 py-3.5 bg-[#FFFBEB] border-b border-[#FDE68A] flex items-start gap-2.5 text-[#92400E]">
+                  <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                  <p className="text-xs leading-relaxed">
+                    <strong className="font-extrabold text-[#B45309]">Peringatan Pesanan Masuk:</strong>{' '}
+                    Terdapat <strong>{pendingOrders.length} alat baru</strong> yang dipesan oleh{' '}
+                    <strong>{pendingUserCount} pengguna</strong> namun <strong>belum di-ACC</strong>. Alat dengan request nama akan langsung dinamai sesuai inputan user, sedangkan yang dikosongkan akan otomatis diberi nama default (<span className="font-mono font-bold">CS-DEV-xxx</span>) saat di-ACC.
+                  </p>
+                </div>
+              )}
+
+              {/* Inline Feedback Banner after ACC / Reject (No Modal) */}
+              {orderActionNotice && (
+                <div
+                  className={`px-4 sm:px-6 py-3 border-b flex items-center justify-between gap-2 text-xs font-semibold ${
+                    orderActionNotice.type === 'success'
+                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                  }`}
+                >
+                  <span>{orderActionNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setOrderActionNotice(null)}
+                    className="hover:opacity-70 cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
               {/* Mobile Cards for Users */}
               <div className="md:hidden p-3 space-y-2.5">
                 {displayedUsers.map((u, i) => {
                   const userDevices = devices.filter(d => d.userEmail === u.email);
+                  const userPendingOrders = pendingOrders.filter(o => o.userEmail === u.email);
+                  const hasPending = userPendingOrders.length > 0;
+                  const bulkBusy = Boolean(orderActionLoading[`user-${u.email}`]);
+                  const firstNote = userPendingOrders.find(o => o.notes)?.notes;
                   return (
-                    <div key={i} className="p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200 space-y-2">
-                      <div>
-                        <p className="font-bold text-sm text-[#0F172A]">{u.username}</p>
-                        <p className="text-xs font-mono text-[#475569] break-all">{u.email}</p>
+                    <div
+                      key={u.id ?? i}
+                      className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                        hasPending
+                          ? 'bg-[#FFFBEB]/80 border-[#FCD34D]'
+                          : 'bg-[#F9FAFB] border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-bold text-sm text-[#0F172A]">{u.username}</p>
+                          <p className="text-xs font-mono text-[#475569] break-all">{u.email}</p>
+                        </div>
+                        {hasPending && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] text-[10px] font-extrabold shrink-0">
+                            <AlertTriangle className="w-3 h-3" />
+                            {userPendingOrders.length} Belum ACC
+                          </span>
+                        )}
                       </div>
-                      <div className="pt-2 border-t border-slate-200/80">
-                        {userDevices.length === 0 ? (
+                      <div className="pt-2 border-t border-slate-200/80 space-y-2.5">
+                        {userDevices.length === 0 && !hasPending ? (
                           <span className="text-xs text-slate-400 italic">Tidak ada perangkat</span>
                         ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {userDevices.map(d => (
-                              <span
-                                key={d.id}
-                                className="px-2 py-0.5 bg-[#E0F2FE] border border-[#0284C7]/30 text-[#0284C7] rounded-lg text-[11px] font-mono font-bold"
-                              >
-                                {d.id} ({d.status})
-                              </span>
-                            ))}
-                          </div>
+                          <>
+                            {userDevices.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {userDevices.map(d => (
+                                  <span
+                                    key={d.id}
+                                    className="px-2 py-0.5 bg-[#E0F2FE] border border-[#0284C7]/30 text-[#0284C7] rounded-lg text-[11px] font-mono font-bold"
+                                  >
+                                    {d.id} ({getDeviceStatus(d)})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {hasPending && (
+                              <div className="p-2.5 rounded-xl bg-white/90 border border-[#FCD34D] space-y-2">
+                                <div className="flex items-start justify-between gap-2 flex-wrap">
+                                  <p className="text-[11px] font-bold text-[#B45309] flex items-start gap-1.5">
+                                    <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" />
+                                    <span>
+                                      Ada {userPendingOrders.length} alat yang dipesan namun belum di-ACC untuk user ini:
+                                    </span>
+                                  </p>
+                                  {userPendingOrders.length > 1 && (
+                                    <button
+                                      type="button"
+                                      disabled={bulkBusy}
+                                      onClick={() => handleApproveAllUserOrders(u.email)}
+                                      className="px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      {bulkBusy ? 'Memproses...' : `ACC Semua (${userPendingOrders.length})`}
+                                    </button>
+                                  )}
+                                </div>
+                                {firstNote && (
+                                  <p className="text-[11px] text-[#78350F] italic">
+                                    Catatan: {firstNote}
+                                  </p>
+                                )}
+                                <div className="flex flex-col gap-1.5">
+                                  {userPendingOrders.map((ord) => {
+                                    const itemBusy = Boolean(orderActionLoading[`order-${ord.id}`]) || bulkBusy;
+                                    const displayLabel = ord.requestedName
+                                      ? ord.requestedName
+                                      : `${defaultPreviewIdMap[ord.id] || 'CS-DEV-xxx'}`;
+                                    return (
+                                      <div
+                                        key={ord.id}
+                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#FEF3C7]/70 border border-[#F59E0B]/40"
+                                      >
+                                        <div className="min-w-0">
+                                          <span className="font-mono font-bold text-[11px] text-[#92400E] block truncate">
+                                            {displayLabel}
+                                          </span>
+                                          <span className="text-[10px] text-[#B45309]">
+                                            {ord.requestedName
+                                              ? 'Request user • Belum di-ACC'
+                                              : 'Default otomatis • Belum di-ACC'}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            disabled={itemBusy}
+                                            onClick={() => handleApproveOrder(ord)}
+                                            className="px-2.5 py-1 rounded-md bg-[#16A34A] hover:bg-green-700 text-white text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                            title="ACC & daftarkan alat ini"
+                                          >
+                                            <Check className="w-3 h-3" />
+                                            ACC
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={itemBusy}
+                                            onClick={() => handleRejectOrder(ord)}
+                                            className="p-1 rounded-md bg-white hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] cursor-pointer disabled:opacity-50"
+                                            title="Tolak pesanan ini"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
@@ -641,24 +991,116 @@ export default function AdminDashboard() {
                   <tbody className="divide-y divide-slate-200">
                     {displayedUsers.map((u, i) => {
                       const userDevices = devices.filter(d => d.userEmail === u.email);
+                      const userPendingOrders = pendingOrders.filter(o => o.userEmail === u.email);
+                      const hasPending = userPendingOrders.length > 0;
+                      const bulkBusy = Boolean(orderActionLoading[`user-${u.email}`]);
+                      const firstNote = userPendingOrders.find(o => o.notes)?.notes;
                       return (
-                        <tr key={i} className="hover:bg-[#F0F9FF]/60 transition-colors">
-                          <td className="px-6 py-4 font-bold text-[#0F172A]">{u.username}</td>
-                          <td className="px-6 py-4 text-[#475569] font-mono">{u.email}</td>
+                        <tr
+                          key={u.id ?? i}
+                          className={`transition-colors align-top ${
+                            hasPending
+                              ? 'bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/50'
+                              : 'hover:bg-[#F0F9FF]/60'
+                          }`}
+                        >
                           <td className="px-6 py-4">
-                            {userDevices.length === 0 ? (
+                            <div className="font-bold text-[#0F172A]">{u.username}</div>
+                            {hasPending && (
+                              <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#B45309] text-[10px] font-extrabold">
+                                <AlertTriangle className="w-3 h-3" />
+                                {userPendingOrders.length} Belum di-ACC
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-6 py-4 text-[#475569] font-mono">{u.email}</td>
+                          <td className="px-6 py-4 space-y-2.5">
+                            {userDevices.length === 0 && !hasPending ? (
                               <span className="text-slate-400 italic">Tidak ada perangkat</span>
                             ) : (
-                              <div className="flex flex-wrap gap-2">
-                                {userDevices.map(d => (
-                                  <span
-                                    key={d.id}
-                                    className="px-2.5 py-1 bg-[#E0F2FE] border border-[#0284C7]/30 text-[#0284C7] rounded-lg text-xs font-mono font-bold"
-                                  >
-                                    {d.id} ({d.status})
-                                  </span>
-                                ))}
-                              </div>
+                              <>
+                                {userDevices.length > 0 && (
+                                  <div className="flex flex-wrap gap-2">
+                                    {userDevices.map(d => (
+                                      <span
+                                        key={d.id}
+                                        className="px-2.5 py-1 bg-[#E0F2FE] border border-[#0284C7]/30 text-[#0284C7] rounded-lg text-xs font-mono font-bold"
+                                      >
+                                        {d.id} ({getDeviceStatus(d)})
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {hasPending && (
+                                  <div className="p-3 rounded-xl bg-white/95 border border-[#FCD34D] space-y-2">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                      <p className="text-[11px] font-bold text-[#B45309] flex items-center gap-1.5">
+                                        <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                                        <span>
+                                          Ada {userPendingOrders.length} alat yang dipesan namun belum di-ACC untuk user ini:
+                                        </span>
+                                      </p>
+                                      {userPendingOrders.length > 1 && (
+                                        <button
+                                          type="button"
+                                          disabled={bulkBusy}
+                                          onClick={() => handleApproveAllUserOrders(u.email)}
+                                          className="px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-green-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                          {bulkBusy ? 'Memproses...' : `ACC Semua (${userPendingOrders.length})`}
+                                        </button>
+                                      )}
+                                    </div>
+                                    {firstNote && (
+                                      <p className="text-[11px] text-[#78350F] italic">
+                                        Catatan pesanan: {firstNote}
+                                      </p>
+                                    )}
+                                    <div className="flex flex-wrap gap-2">
+                                      {userPendingOrders.map((ord) => {
+                                        const itemBusy = Boolean(orderActionLoading[`order-${ord.id}`]) || bulkBusy;
+                                        const displayLabel = ord.requestedName
+                                          ? ord.requestedName
+                                          : `${defaultPreviewIdMap[ord.id] || 'CS-DEV-xxx'}`;
+                                        return (
+                                          <div
+                                            key={ord.id}
+                                            className="inline-flex items-center gap-2 pl-2.5 pr-1.5 py-1 rounded-lg bg-[#FEF3C7]/80 border border-[#F59E0B]/40"
+                                          >
+                                            <span className="font-mono font-bold text-xs text-[#92400E]">
+                                              {displayLabel}
+                                            </span>
+                                            <span className="text-[10px] font-semibold text-[#B45309]">
+                                              ({ord.requestedName ? 'Request User' : 'Default'} • Belum ACC)
+                                            </span>
+                                            <button
+                                              type="button"
+                                              disabled={itemBusy}
+                                              onClick={() => handleApproveOrder(ord)}
+                                              className="px-2 py-0.5 rounded-md bg-[#16A34A] hover:bg-green-700 text-white text-[10px] font-extrabold inline-flex items-center gap-0.5 transition-colors cursor-pointer disabled:opacity-50"
+                                              title="ACC & daftarkan alat ini ke akun user"
+                                            >
+                                              <Check className="w-3 h-3" />
+                                              ACC
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={itemBusy}
+                                              onClick={() => handleRejectOrder(ord)}
+                                              className="p-0.5 rounded-md bg-white hover:bg-[#FEE2E2] text-[#DC2626] border border-[#FECACA] transition-colors cursor-pointer disabled:opacity-50"
+                                              title="Tolak pesanan alat ini"
+                                            >
+                                              <X className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </>
                             )}
                           </td>
                         </tr>

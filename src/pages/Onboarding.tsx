@@ -1,15 +1,27 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { BrainCircuit, ArrowRight, ArrowLeft, CheckCircle2, ShieldAlert, Activity, Brain, Plus, Trash2, Cpu } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import {
+  BrainCircuit,
+  ArrowRight,
+  ArrowLeft,
+  CheckCircle2,
+  ShieldAlert,
+  Activity,
+  Brain,
+  Cpu,
+  Check,
+  AlertCircle,
+  Layers
+} from 'lucide-react';
+import { motion } from 'framer-motion';
 import { api } from '../lib/api';
+import { getStoredEmergencyContacts } from '../components/EmergencyContactsModal';
 
-interface OnboardingStep {
+interface OnboardingQuestion {
   id: string;
   title: string;
   desc: string;
-  type: 'choice' | 'contacts_list';
-  options?: string[];
+  options: string[];
   allowCustom?: boolean;
   customPlaceholder?: string;
 }
@@ -19,30 +31,42 @@ export interface EmergencyContact {
   phone: string;
 }
 
-const steps: OnboardingStep[] = [
+const MAX_DESKTOP_SIDE_BY_SIDE = 3;
+
+const questions: OnboardingQuestion[] = [
   {
     id: 'lokasi',
     title: 'Di Ruangan Mana Alat Ini Dipasang?',
     desc: 'Pilih lokasi pemasangan agar sistem bisa memberikan saran keamanan yang paling tepat.',
-    type: 'choice',
-    options: ['Dapur / Tempat Masak', 'Ruang Tamu / Keluarga', 'Kamar Tidur', 'Ruang Kerja / Usaha', 'Gudang / Penyimpanan', 'Lainnya'],
+    options: [
+      'Dapur / Tempat Masak',
+      'Ruang Tamu / Keluarga',
+      'Kamar Tidur',
+      'Ruang Kerja / Usaha',
+      'Gudang / Penyimpanan',
+      'Lainnya'
+    ],
     allowCustom: true,
-    customPlaceholder: 'Tuliskan nama ruangan lainnya (contoh: Garasi / Area Kasir)...'
+    customPlaceholder: 'Garasi / Area Kasir'
   },
   {
     id: 'sirkulasi',
     title: 'Bagaimana Kondisi Pertukaran Udara di Ruangan Tersebut?',
     desc: 'Kondisi jendela dan ventilasi sangat mempengaruhi seberapa cepat gas berkumpul.',
-    type: 'choice',
-    options: ['Ruangan Tertutup Ber-AC', 'Jendela Sering Dibuka', 'Ada Kipas Penyedot Udara (Exhaust Fan)', 'Ruangan Semi-Terbuka', 'Lainnya'],
+    options: [
+      'Ruangan Tertutup Ber-AC',
+      'Jendela Sering Dibuka',
+      'Ada Kipas Penyedot Udara (Exhaust Fan)',
+      'Ruangan Semi-Terbuka',
+      'Lainnya'
+    ],
     allowCustom: true,
-    customPlaceholder: 'Tuliskan kondisi ventilasi lainnya...'
+    customPlaceholder: 'Ventilasi atas + kipas dinding'
   },
   {
     id: 'kapasitas',
     title: 'Berapa Banyak Orang yang Biasanya Ada di Ruangan Ini?',
     desc: 'Perkiraan rata-rata orang yang beraktivitas di ruangan tersebut setiap harinya.',
-    type: 'choice',
     options: ['1 - 2 Orang', '3 - 5 Orang', 'Lebih dari 5 Orang', 'Jarang Ada Orang'],
     allowCustom: false
   },
@@ -50,43 +74,45 @@ const steps: OnboardingStep[] = [
     id: 'polutan',
     title: 'Apa Sumber Asap atau Gas yang Paling Dekat dengan Alat?',
     desc: 'Pilih sumber gas atau asap yang paling sering digunakan di dekat alat.',
-    type: 'choice',
-    options: ['Kompor Gas / Tabung LPG', 'Asap Rokok', 'Asap Kendaraan / Mesin / Genset', 'Tidak Ada Sumber Asap', 'Lainnya'],
+    options: [
+      'Kompor Gas / Tabung LPG',
+      'Asap Rokok',
+      'Asap Kendaraan / Mesin / Genset',
+      'Tidak Ada Sumber Asap',
+      'Lainnya'
+    ],
     allowCustom: true,
-    customPlaceholder: 'Tuliskan sumber asap/gas lainnya (contoh: Pemanggang Roti / Boiler)...'
+    customPlaceholder: 'Pemanggang Roti / Boiler'
   },
   {
     id: 'luas_ruang',
     title: 'Kira-kira Seberapa Luas Ruangan Tempat Alat Dipasang?',
     desc: 'Semakin kecil ruangan, semakin cepat gas berbahaya menumpuk jika terjadi kebocoran.',
-    type: 'choice',
-    options: ['Kecil (Kurang dari 3x3 meter)', 'Sedang (Sekitar 4x5 meter)', 'Luas (Lebih dari 5x5 meter)', 'Lainnya'],
+    options: [
+      'Kecil (Kurang dari 3x3 meter)',
+      'Sedang (Sekitar 4x5 meter)',
+      'Luas (Lebih dari 5x5 meter)',
+      'Lainnya'
+    ],
     allowCustom: true,
-    customPlaceholder: 'Tuliskan perkiraan ukuran ruangan (contoh: 6x8 meter)...'
+    customPlaceholder: '6x8 meter'
   },
   {
     id: 'detektor_lain',
     title: 'Apakah Sudah Ada Alat Pemadam (APAR) atau Alarm Asap Lain?',
     desc: 'Informasi ini membantu kami menyusun langkah penyelamatan jika terjadi kondisi darurat.',
-    type: 'choice',
     options: ['Sudah Ada dan Aktif', 'Ada Tapi Jarang Dicek', 'Belum Ada Sama Sekali', 'Lainnya'],
     allowCustom: true,
-    customPlaceholder: 'Tuliskan perlengkapan keamanan lainnya...'
-  },
-  {
-    id: 'wa_darurat',
-    title: 'Nomor WhatsApp untuk Peringatan Bahaya',
-    desc: 'Masukkan satu atau beberapa nomor WhatsApp (pemilik rumah, anggota keluarga, atau penanggung jawab) yang akan dihubungi saat gas bocor.',
-    type: 'contacts_list'
+    customPlaceholder: 'APAR 3kg di dekat pintu'
   }
 ];
 
-function generateDynamicFallbackSummary(answers: { id: string; value: string }[]): string {
-  const lokasi = answers.find(a => a?.id === 'lokasi')?.value || 'Ruangan';
-  const sirkulasi = answers.find(a => a?.id === 'sirkulasi')?.value || 'sirkulasi standar';
-  const kapasitas = answers.find(a => a?.id === 'kapasitas')?.value || '1 - 2 Orang';
-  const polutan = answers.find(a => a?.id === 'polutan')?.value || 'Tidak Ada Sumber Asap';
-  const luas = answers.find(a => a?.id === 'luas_ruang')?.value || 'Sedang';
+function generateDynamicFallbackSummary(answers: Record<string, string>): string {
+  const lokasi = answers.lokasi || 'Ruangan';
+  const sirkulasi = answers.sirkulasi || 'sirkulasi standar';
+  const kapasitas = answers.kapasitas || '1 - 2 Orang';
+  const polutan = answers.polutan || 'Tidak Ada Sumber Asap';
+  const luas = answers.luas_ruang || 'Sedang';
 
   let summary = `Halo! Saya **CarbonSense AI**. Saya telah menganalisis profil ruangan Anda. Alat pemantau dipasang di **${lokasi}** dengan perkiraan ukuran **${luas}**. `;
 
@@ -105,271 +131,389 @@ function generateDynamicFallbackSummary(answers: { id: string; value: string }[]
   return summary;
 }
 
+function resolvePendingDevices(queryDeviceId: string | null): string[] {
+  let queue: string[] = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem('cs_pending_onboarding_devices') || '[]');
+    if (Array.isArray(parsed)) {
+      queue = parsed.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
+    }
+  } catch {
+    queue = [];
+  }
+
+  // Keep only devices not yet completed in the queue
+  const uncompletedQueue = queue.filter(
+    id => localStorage.getItem(`cs_device_onboarding_completed_${id}`) !== 'true'
+  );
+
+  if (queryDeviceId && !uncompletedQueue.includes(queryDeviceId)) {
+    // If query device isn't in queue: include it if uncompleted, or as single target when queue is empty
+    const isQueryCompleted =
+      localStorage.getItem(`cs_device_onboarding_completed_${queryDeviceId}`) === 'true';
+    if (!isQueryCompleted || uncompletedQueue.length === 0) {
+      return [queryDeviceId, ...uncompletedQueue];
+    }
+  }
+
+  if (uncompletedQueue.length > 0) {
+    return uncompletedQueue;
+  }
+
+  try {
+    const active = JSON.parse(localStorage.getItem('cs_active_devices') || '[]');
+    if (Array.isArray(active) && active.length > 0) {
+      return [active[0]];
+    }
+  } catch {
+    // ignore
+  }
+
+  return ['ALAT-UTAMA'];
+}
+
 export default function Onboarding() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const userEmail = localStorage.getItem('cs_user_email');
+  const queryDeviceId = searchParams.get('deviceId');
 
-  const getInitialTargetDevice = () => {
-    const fromQuery = searchParams.get('deviceId');
-    if (fromQuery) return fromQuery;
-    try {
-      const pending = JSON.parse(localStorage.getItem('cs_pending_onboarding_devices') || '[]');
-      if (Array.isArray(pending) && pending.length > 0) return pending[0];
-      const active = JSON.parse(localStorage.getItem('cs_active_devices') || '[]');
-      if (Array.isArray(active) && active.length > 0) return active[0];
-    } catch {
-      // ignore
-    }
-    return 'ALAT-UTAMA';
-  };
+  // Desktop (>= 1024px) supports side-by-side up to 3 devices; mobile/tablet shows 1 device per page
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
 
-  const targetDeviceId = getInitialTargetDevice();
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mediaQuery.matches);
+    mediaQuery.addEventListener('change', handleChange);
+    return () => mediaQuery.removeEventListener('change', handleChange);
+  }, []);
+
+  const [pendingDevices, setPendingDevices] = useState<string[]>(() =>
+    resolvePendingDevices(queryDeviceId)
+  );
+  const [completedCountInSession, setCompletedCountInSession] = useState<number>(0);
+
+  // Sync pendingDevices if queryDeviceId changes externally
+  useEffect(() => {
+    setPendingDevices(resolvePendingDevices(queryDeviceId));
+  }, [queryDeviceId]);
+
+  const activeBatchDevices = useMemo(() => {
+    const batchSize = isDesktop ? MAX_DESKTOP_SIDE_BY_SIDE : 1;
+    return pendingDevices.slice(0, batchSize);
+  }, [pendingDevices, isDesktop]);
+
+  const remainingAfterBatch = useMemo(() => {
+    const batchSet = new Set(activeBatchDevices);
+    return pendingDevices.filter(id => !batchSet.has(id));
+  }, [pendingDevices, activeBatchDevices]);
+
+  const totalSessionDevices = completedCountInSession + pendingDevices.length;
+  const isSideBySide = isDesktop && activeBatchDevices.length > 1;
+
+  const firstTargetDevice = activeBatchDevices[0] || 'ALAT-UTAMA';
   const onboardingCompleted =
-    localStorage.getItem(`cs_device_onboarding_completed_${targetDeviceId}`) === 'true';
+    activeBatchDevices.length === 1 &&
+    localStorage.getItem(`cs_device_onboarding_completed_${firstTargetDevice}`) === 'true';
 
-  const pendingQueue: string[] = (() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem('cs_pending_onboarding_devices') || '[]');
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  })();
+  // Per-device answer states (preserved cleanly across desktop/mobile resize)
+  const [answersByDevice, setAnswersByDevice] = useState<Record<string, Record<string, string>>>({});
+  const [customModeByDevice, setCustomModeByDevice] = useState<Record<string, Record<string, boolean>>>({});
+  const [customTextByDevice, setCustomTextByDevice] = useState<Record<string, Record<string, string>>>({});
+  const [formError, setFormError] = useState('');
 
-  const [currentStep, setCurrentStep] = useState(0);
-  const [answers, setAnswers] = useState<{ id: string; value: string }[]>([]);
-  const [customInputMode, setCustomInputMode] = useState<Record<string, boolean>>({});
-  const [customTextValue, setCustomTextValue] = useState<Record<string, string>>({});
-  const [contacts, setContacts] = useState<EmergencyContact[]>([
-    { name: 'Kontak Utama', phone: '+6281234567890' }
-  ]);
-  const [contactError, setContactError] = useState('');
-
+  const [showSummary, setShowSummary] = useState(false);
   const [isFinishing, setIsFinishing] = useState(false);
-  const [aiSummary, setAiSummary] = useState('');
+  const [aiSummariesByDevice, setAiSummariesByDevice] = useState<Record<string, string>>({});
   const [loadingSummary, setLoadingSummary] = useState(false);
 
-  // Load previous answers & emergency contacts for this specific device
+  // Hydrate previously saved answers for any device entering activeBatchDevices
+  const batchKey = activeBatchDevices.join('|');
   useEffect(() => {
-    setCurrentStep(0);
-    setCustomInputMode({});
-    setCustomTextValue({});
-
-    const savedDeviceAnswers = localStorage.getItem(`cs_onboarding_answers_${targetDeviceId}`);
-    if (savedDeviceAnswers) {
-      try {
-        const parsed = JSON.parse(savedDeviceAnswers);
-        if (Array.isArray(parsed)) {
-          setAnswers(parsed);
+    setFormError('');
+    setAnswersByDevice(prev => {
+      const next = { ...prev };
+      let changed = false;
+      for (const devId of activeBatchDevices) {
+        if (next[devId] !== undefined) continue;
+        changed = true;
+        const saved = localStorage.getItem(`cs_onboarding_answers_${devId}`);
+        const devAnswers: Record<string, string> = {};
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+              for (const q of questions) {
+                const found = parsed.find((a: any) => a?.id === q.id)?.value;
+                if (found) devAnswers[q.id] = found;
+              }
+            }
+          } catch {
+            // ignore
+          }
         }
-      } catch (e) {
-        console.error('Failed to parse saved device onboarding answers:', e);
+        next[devId] = devAnswers;
       }
-    } else {
-      setAnswers([]);
-    }
-
-    const savedContacts =
-      localStorage.getItem(`cs_emergency_contacts_${targetDeviceId}`) ||
-      (userEmail && localStorage.getItem(`cs_emergency_contacts_${userEmail}`)) ||
-      localStorage.getItem('cs_emergency_contacts');
-    if (savedContacts) {
-      try {
-        const parsedC = JSON.parse(savedContacts);
-        if (Array.isArray(parsedC) && parsedC.length > 0) {
-          setContacts(parsedC);
-        }
-      } catch (e) {
-        console.error('Failed to parse saved emergency contacts:', e);
-      }
-    }
-  }, [targetDeviceId, userEmail]);
-
-  useEffect(() => {
-    if (currentStep === steps.length) {
-      setLoadingSummary(true);
-      const lokasiVal = answers.find(a => a?.id === 'lokasi')?.value || 'Dapur / Tempat Masak';
-      const sirkulasiVal = answers.find(a => a?.id === 'sirkulasi')?.value || 'Jendela Sering Dibuka';
-      const kapasitasVal = answers.find(a => a?.id === 'kapasitas')?.value || '1 - 2 Orang';
-      const polutanVal = answers.find(a => a?.id === 'polutan')?.value || 'Kompor Gas / Tabung LPG';
-      const luasVal = answers.find(a => a?.id === 'luas_ruang')?.value || 'Sedang (Sekitar 4x5 meter)';
-      const detektorVal = answers.find(a => a?.id === 'detektor_lain')?.value || 'Belum Ada Sama Sekali';
-
-      const queryText = "Berikan kalimat kesimpulan analisis profil ruangan asisten AI pintar dalam bahasa Indonesia yang ramah dan mudah dipahami orang awam. Perkenalkan diri Anda sebagai CarbonSense AI pendeteksi gas karbon. Sebutkan secara ringkas (maksimal 3 kalimat) tentang lokasi pemasangan alat, luas ruangan, kondisi sirkulasi udara, jumlah orang, dan sumber gas terdekat.";
-
-      api.ai.getRecommendation({
-        question: queryText,
-        profile: {
-          lokasi: lokasiVal,
-          sirkulasi: sirkulasiVal,
-          kapasitas: kapasitasVal,
-          polutan: [polutanVal].filter(Boolean),
-          rentan: 'Tidak Ada',
-          luas_ruang: luasVal,
-          detektor_lain: detektorVal
-        },
-        carbonLevel: 0,
-        type: 'profile_summary'
-      }).then(res => {
-        setAiSummary(res);
-        setLoadingSummary(false);
-      }).catch(err => {
-        console.error('Failed to load AI summary:', err);
-        const staticText = generateDynamicFallbackSummary(answers);
-        setAiSummary(staticText);
-        setLoadingSummary(false);
-      });
-    }
-  }, [currentStep, answers]);
-
-  const setAnswerForStep = (stepId: string, val: string) => {
-    setAnswers(prev => {
-      const filtered = prev.filter(a => a?.id !== stepId);
-      return [...filtered, { id: stepId, value: val }];
+      return changed ? next : prev;
     });
+
+    setCustomModeByDevice(prevMode => {
+      const nextMode = { ...prevMode };
+      let modeChanged = false;
+      const customTextsToSet: Record<string, Record<string, string>> = {};
+
+      for (const devId of activeBatchDevices) {
+        if (nextMode[devId] !== undefined) continue;
+        modeChanged = true;
+        const devMode: Record<string, boolean> = {};
+        const devText: Record<string, string> = {};
+        const saved = localStorage.getItem(`cs_onboarding_answers_${devId}`);
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed)) {
+              for (const q of questions) {
+                const found = parsed.find((a: any) => a?.id === q.id)?.value;
+                if (found) {
+                  const presetOptions = q.options.filter(o => o !== 'Lainnya');
+                  if (q.allowCustom && !presetOptions.includes(found)) {
+                    devMode[q.id] = true;
+                    devText[q.id] = found;
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+        nextMode[devId] = devMode;
+        customTextsToSet[devId] = devText;
+      }
+
+      if (Object.keys(customTextsToSet).length > 0) {
+        setCustomTextByDevice(prevText => ({ ...prevText, ...customTextsToSet }));
+      }
+      return modeChanged ? nextMode : prevMode;
+    });
+  }, [batchKey]);
+
+  const getEffectiveAnswer = (devId: string, qId: string): string => {
+    if (customModeByDevice[devId]?.[qId]) {
+      return (customTextByDevice[devId]?.[qId] || '').trim();
+    }
+    return (answersByDevice[devId]?.[qId] || '').trim();
   };
 
-  const handleSelectOption = (option: string) => {
-    const step = steps[currentStep];
-    if (!step) return;
-
-    if (option === 'Lainnya' && step.allowCustom) {
-      setCustomInputMode(prev => ({ ...prev, [step.id]: true }));
+  const handleSelectOption = (devId: string, q: OnboardingQuestion, opt: string) => {
+    setFormError('');
+    if (opt === 'Lainnya' && q.allowCustom) {
+      setCustomModeByDevice(prev => ({
+        ...prev,
+        [devId]: { ...(prev[devId] || {}), [q.id]: true }
+      }));
+      const existingCustom = (customTextByDevice[devId]?.[q.id] || '').trim();
+      setAnswersByDevice(prev => ({
+        ...prev,
+        [devId]: { ...(prev[devId] || {}), [q.id]: existingCustom }
+      }));
       return;
     }
 
-    setCustomInputMode(prev => ({ ...prev, [step.id]: false }));
-    setAnswerForStep(step.id, option);
-
-    setTimeout(() => {
-      setCurrentStep(prev => Math.min(prev + 1, steps.length));
-    }, 220);
+    setCustomModeByDevice(prev => ({
+      ...prev,
+      [devId]: { ...(prev[devId] || {}), [q.id]: false }
+    }));
+    setAnswersByDevice(prev => ({
+      ...prev,
+      [devId]: { ...(prev[devId] || {}), [q.id]: opt }
+    }));
   };
 
-  const handleSaveCustomOption = (stepId: string) => {
-    const val = (customTextValue[stepId] || '').trim();
-    if (!val) return;
-    setAnswerForStep(stepId, val);
-    setTimeout(() => {
-      setCurrentStep(prev => Math.min(prev + 1, steps.length));
-    }, 150);
+  const handleCustomTextChange = (devId: string, qId: string, val: string) => {
+    setFormError('');
+    setCustomTextByDevice(prev => ({
+      ...prev,
+      [devId]: { ...(prev[devId] || {}), [qId]: val }
+    }));
+    setAnswersByDevice(prev => ({
+      ...prev,
+      [devId]: { ...(prev[devId] || {}), [qId]: val.trim() }
+    }));
   };
 
-  const handleContactChange = (index: number, field: 'name' | 'phone', val: string) => {
-    setContactError('');
-    setContacts(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], [field]: val };
-      return updated;
+  const getDeviceAnsweredCount = (devId: string) =>
+    questions.filter(q => Boolean(getEffectiveAnswer(devId, q.id))).length;
+
+  const totalBatchQuestions = activeBatchDevices.length * questions.length;
+  const totalBatchAnswered = activeBatchDevices.reduce(
+    (sum, devId) => sum + getDeviceAnsweredCount(devId),
+    0
+  );
+  const overallBatchProgress = showSummary
+    ? 100
+    : totalBatchQuestions > 0
+    ? Math.round((totalBatchAnswered / totalBatchQuestions) * 100)
+    : 0;
+
+  const handleProceedToSummary = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+
+    // Validate every device in the current batch
+    for (const devId of activeBatchDevices) {
+      const firstMissing = questions.find(q => !getEffectiveAnswer(devId, q.id));
+      if (firstMissing) {
+        setFormError(
+          activeBatchDevices.length > 1
+            ? `Harap lengkapi pertanyaan "${firstMissing.title}" pada alat ${devId} terlebih dahulu.`
+            : `Harap lengkapi pertanyaan "${firstMissing.title}" terlebih dahulu.`
+        );
+        const el = document.getElementById(`onboarding-q-${devId}-${firstMissing.id}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return;
+      }
+    }
+
+    setShowSummary(true);
+    setLoadingSummary(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    const queryText =
+      'Berikan kalimat kesimpulan analisis profil ruangan asisten AI pintar dalam bahasa Indonesia yang ramah dan mudah dipahami orang awam. Perkenalkan diri Anda sebagai CarbonSense AI pendeteksi gas karbon. Sebutkan secara ringkas (maksimal 3 kalimat) tentang lokasi pemasangan alat, luas ruangan, kondisi sirkulasi udara, jumlah orang, dan sumber gas terdekat.';
+
+    Promise.all(
+      activeBatchDevices.map(async devId => {
+        const finalAnswers: Record<string, string> = {};
+        for (const q of questions) {
+          finalAnswers[q.id] = getEffectiveAnswer(devId, q.id);
+        }
+        try {
+          const res = await api.ai.getRecommendation({
+            question: queryText,
+            profile: {
+              lokasi: finalAnswers.lokasi || 'Dapur / Tempat Masak',
+              sirkulasi: finalAnswers.sirkulasi || 'Jendela Sering Dibuka',
+              kapasitas: finalAnswers.kapasitas || '1 - 2 Orang',
+              polutan: [finalAnswers.polutan].filter(Boolean),
+              rentan: 'Tidak Ada',
+              luas_ruang: finalAnswers.luas_ruang || 'Sedang (Sekitar 4x5 meter)',
+              detektor_lain: finalAnswers.detektor_lain || 'Belum Ada Sama Sekali'
+            },
+            carbonLevel: 0,
+            type: 'profile_summary'
+          });
+          return [devId, res] as const;
+        } catch (err) {
+          console.error(`Failed to load AI summary for ${devId}:`, err);
+          return [devId, generateDynamicFallbackSummary(finalAnswers)] as const;
+        }
+      })
+    ).then(entries => {
+      const map: Record<string, string> = {};
+      for (const [devId, text] of entries) {
+        map[devId] = text;
+      }
+      setAiSummariesByDevice(prev => ({ ...prev, ...map }));
+      setLoadingSummary(false);
     });
   };
 
-  const handleAddContactRow = () => {
-    setContacts(prev => [...prev, { name: '', phone: '+62' }]);
-  };
-
-  const handleRemoveContactRow = (index: number) => {
-    if (contacts.length <= 1) return;
-    setContacts(prev => prev.filter((_, i) => i !== index));
-  };
-
-  const handleSaveContactsStep = () => {
-    const validContacts = contacts
-      .map(c => ({ name: c.name.trim() || 'Kontak Darurat', phone: c.phone.trim() }))
-      .filter(c => c.phone.length >= 6);
-
-    if (validContacts.length === 0) {
-      setContactError('Mohon isi minimal 1 nomor WhatsApp darurat yang aktif (contoh: +6281234567890).');
-      return;
-    }
-
-    setContacts(validContacts);
-    setAnswerForStep('wa_darurat', validContacts.map(c => `${c.name} (${c.phone})`).join(', '));
-    setCurrentStep(steps.length);
-  };
-
-  const handleBack = () => {
-    if (currentStep > 0) setCurrentStep(prev => prev - 1);
-  };
-
-  const handleFinish = () => {
+  const handleFinishBatch = () => {
     setIsFinishing(true);
+    const existingContacts = getStoredEmergencyContacts(userEmail);
 
-    const lokasiVal = answers.find(a => a?.id === 'lokasi')?.value || 'Dapur / Tempat Masak';
-    const sirkulasiVal = answers.find(a => a?.id === 'sirkulasi')?.value || 'Jendela Sering Dibuka';
-    const kapasitasVal = answers.find(a => a?.id === 'kapasitas')?.value || '1 - 2 Orang';
-    const polutanVal = answers.find(a => a?.id === 'polutan')?.value || 'Kompor Gas / Tabung LPG';
-    const luasVal = answers.find(a => a?.id === 'luas_ruang')?.value || 'Sedang (Sekitar 4x5 meter)';
-    const detektorVal = answers.find(a => a?.id === 'detektor_lain')?.value || 'Belum Ada Sama Sekali';
+    for (const devId of activeBatchDevices) {
+      const finalAnswersArr = questions.map(q => ({
+        id: q.id,
+        value: getEffectiveAnswer(devId, q.id)
+      }));
 
-    const profile = {
-      deviceId: targetDeviceId,
-      lokasi: lokasiVal,
-      sirkulasi: sirkulasiVal,
-      kapasitas: kapasitasVal,
-      polutan: [polutanVal].filter(Boolean) as string[],
-      rentan: 'Tidak Ada',
-      luas_ruang: luasVal,
-      detektor_lain: detektorVal,
-      wa_darurat: contacts[0]?.phone || '+6281234567890',
-      emergency_contacts: contacts
-    };
+      const lokasiVal = getEffectiveAnswer(devId, 'lokasi') || 'Dapur / Tempat Masak';
+      const sirkulasiVal = getEffectiveAnswer(devId, 'sirkulasi') || 'Jendela Sering Dibuka';
+      const kapasitasVal = getEffectiveAnswer(devId, 'kapasitas') || '1 - 2 Orang';
+      const polutanVal = getEffectiveAnswer(devId, 'polutan') || 'Kompor Gas / Tabung LPG';
+      const luasVal = getEffectiveAnswer(devId, 'luas_ruang') || 'Sedang (Sekitar 4x5 meter)';
+      const detektorVal = getEffectiveAnswer(devId, 'detektor_lain') || 'Belum Ada Sama Sekali';
 
-    // Save per-device onboarding profile & completion flag (1x per device)
-    localStorage.setItem(`cs_onboarding_answers_${targetDeviceId}`, JSON.stringify(answers));
-    localStorage.setItem(`cs_ai_personality_${targetDeviceId}`, JSON.stringify(profile));
-    localStorage.setItem(`cs_emergency_contacts_${targetDeviceId}`, JSON.stringify(contacts));
-    localStorage.setItem(`cs_device_onboarding_completed_${targetDeviceId}`, 'true');
+      const profile = {
+        deviceId: devId,
+        lokasi: lokasiVal,
+        sirkulasi: sirkulasiVal,
+        kapasitas: kapasitasVal,
+        polutan: [polutanVal].filter(Boolean) as string[],
+        rentan: 'Tidak Ada',
+        luas_ruang: luasVal,
+        detektor_lain: detektorVal,
+        ...(existingContacts.length > 0
+          ? { wa_darurat: existingContacts[0].phone, emergency_contacts: existingContacts }
+          : {})
+      };
 
-    // Also update current active fallback keys
-    localStorage.setItem('cs_onboarding_answers', JSON.stringify(answers));
-    localStorage.setItem('cs_ai_personality', JSON.stringify(profile));
-    localStorage.setItem('cs_emergency_contacts', JSON.stringify(contacts));
+      localStorage.setItem(`cs_onboarding_answers_${devId}`, JSON.stringify(finalAnswersArr));
+      localStorage.setItem(`cs_ai_personality_${devId}`, JSON.stringify(profile));
+      localStorage.setItem(`cs_device_onboarding_completed_${devId}`, 'true');
 
-    if (userEmail) {
-      localStorage.setItem(`cs_onboarding_answers_${userEmail}`, JSON.stringify(answers));
-      localStorage.setItem(`cs_ai_personality_${userEmail}`, JSON.stringify(profile));
-      localStorage.setItem(`cs_emergency_contacts_${userEmail}`, JSON.stringify(contacts));
-      localStorage.setItem(`cs_onboarding_completed_${userEmail}`, 'true');
+      // Update active fallback keys with the latest configured device
+      localStorage.setItem('cs_onboarding_answers', JSON.stringify(finalAnswersArr));
+      localStorage.setItem('cs_ai_personality', JSON.stringify(profile));
+
+      if (userEmail) {
+        localStorage.setItem(`cs_onboarding_answers_${userEmail}`, JSON.stringify(finalAnswersArr));
+        localStorage.setItem(`cs_ai_personality_${userEmail}`, JSON.stringify(profile));
+        localStorage.setItem(`cs_onboarding_completed_${userEmail}`, 'true');
+      }
     }
 
-    // Check if there are remaining unconfigured devices in the queue
-    const remaining = pendingQueue.filter(id => id !== targetDeviceId && localStorage.getItem(`cs_device_onboarding_completed_${id}`) !== 'true');
-    if (remaining.length > 0) {
-      localStorage.setItem('cs_pending_onboarding_devices', JSON.stringify(remaining));
+    const nextRemaining = remainingAfterBatch.filter(
+      id => localStorage.getItem(`cs_device_onboarding_completed_${id}`) !== 'true'
+    );
+
+    if (nextRemaining.length > 0) {
+      localStorage.setItem('cs_pending_onboarding_devices', JSON.stringify(nextRemaining));
       setTimeout(() => {
+        setCompletedCountInSession(prev => prev + activeBatchDevices.length);
+        setPendingDevices(nextRemaining);
+        setShowSummary(false);
         setIsFinishing(false);
-        setSearchParams({ deviceId: remaining[0] });
-      }, 700);
+        setSearchParams({ deviceId: nextRemaining[0] });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }, 600);
     } else {
       localStorage.removeItem('cs_pending_onboarding_devices');
       setTimeout(() => {
         navigate('/dashboard');
-      }, 800);
+      }, 700);
     }
   };
 
-  const isSummaryPage = currentStep === steps.length;
-  const progress = isSummaryPage ? 100 : Math.round(((currentStep + 1) / (steps.length + 1)) * 100);
+  const mainContainerClass =
+    isSideBySide && activeBatchDevices.length >= 3
+      ? 'max-w-[1440px]'
+      : isSideBySide && activeBatchDevices.length === 2
+      ? 'max-w-6xl'
+      : 'max-w-2xl';
 
-  const sirkulasiVal = answers.find(a => a?.id === 'sirkulasi')?.value || '';
-  const polutanVal = answers.find(a => a?.id === 'polutan')?.value || '';
-  const isHighRisk =
-    sirkulasiVal.toLowerCase().includes('tertutup') ||
-    polutanVal.toLowerCase().includes('kompor') ||
-    polutanVal.toLowerCase().includes('rokok');
+  const sideBySideGridClass =
+    isSideBySide && activeBatchDevices.length >= 3
+      ? 'grid grid-cols-1 lg:grid-cols-3 gap-5 items-start'
+      : isSideBySide && activeBatchDevices.length === 2
+      ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start'
+      : 'space-y-5';
 
-  const currentStepObj = steps[currentStep];
-  const currentAnswerVal = currentStepObj ? answers.find(a => a?.id === currentStepObj.id)?.value || '' : '';
-  const isCurrentAnswerPreset = currentStepObj?.options ? currentStepObj.options.filter(o => o !== 'Lainnya').includes(currentAnswerVal) : false;
-  const showCustomBox = currentStepObj?.allowCustom && (customInputMode[currentStepObj.id] || (Boolean(currentAnswerVal) && !isCurrentAnswerPreset));
+  const batchRangeStart = completedCountInSession + 1;
+  const batchRangeEnd = completedCountInSession + activeBatchDevices.length;
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-[#F0F9FF] text-[#0F172A] font-sans">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <span
               className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl shadow-md shrink-0"
@@ -382,13 +526,18 @@ export default function Onboarding() {
               </svg>
             </span>
             <div className="min-w-0">
-              <span className="font-black text-sm sm:text-base tracking-tight block leading-none text-[#0F172A]">CARBONSENSE</span>
-              <span className="hidden sm:block text-[10px] text-[#0284C7] font-mono tracking-widest uppercase font-bold">PENGATURAN AWAL RUANGAN</span>
+              <span className="font-black text-sm sm:text-base tracking-tight block leading-none text-[#0F172A]">
+                CARBONSENSE
+              </span>
+              <span className="hidden sm:block text-[10px] text-[#0284C7] font-mono tracking-widest uppercase font-bold">
+                PENGATURAN AWAL RUANGAN
+              </span>
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {onboardingCompleted && (
               <button
+                type="button"
                 onClick={() => navigate('/select-device')}
                 className="text-[11px] sm:text-xs px-2.5 sm:px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:border-[#0284C7] text-[#475569] hover:text-[#0284C7] transition-all font-semibold cursor-pointer"
               >
@@ -397,6 +546,7 @@ export default function Onboarding() {
               </button>
             )}
             <button
+              type="button"
               onClick={() => {
                 localStorage.removeItem('cs_user');
                 localStorage.removeItem('cs_user_email');
@@ -405,6 +555,9 @@ export default function Onboarding() {
                 localStorage.removeItem('cs_ai_personality');
                 localStorage.removeItem('cs_onboarding_answers');
                 localStorage.removeItem('cs_purchase_status');
+                localStorage.removeItem('cs_emergency_contacts');
+                sessionStorage.removeItem('cs_skip_emergency_this_register');
+                sessionStorage.removeItem('cs_require_emergency_contact');
                 navigate('/login');
               }}
               className="text-[11px] sm:text-xs px-2.5 sm:px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:border-[#DC2626] text-[#475569] hover:text-[#DC2626] transition-all font-semibold cursor-pointer"
@@ -417,366 +570,431 @@ export default function Onboarding() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6 my-2 sm:my-4">
-        <div className="max-w-xl w-full">
-          {/* Header Intro */}
-          <div className="text-center mb-5 sm:mb-6">
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center mx-auto mb-3 text-[#0284C7] shadow-sm">
-              <BrainCircuit className="w-6 h-6 sm:w-7 sm:h-7" />
-            </div>
-            <div className="inline-flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 px-3 py-1 rounded-full bg-[#E0F2FE] border border-[#0284C7]/30 text-[#0284C7] text-[11px] sm:text-xs font-bold mb-2 max-w-full">
-              <Cpu className="w-3.5 h-3.5 shrink-0" />
-              <span>Alat: <strong className="font-mono">{targetDeviceId}</strong></span>
-              {pendingQueue.length > 1 && (
-                <span className="px-2 py-0.5 rounded-full bg-[#0284C7] text-white text-[10px]">
-                  +{pendingQueue.length - 1} alat lagi
+      <main className={`flex-1 w-full ${mainContainerClass} mx-auto px-4 sm:px-6 py-6 sm:py-8`}>
+        {/* Header Intro */}
+        <div className="text-center mb-6 max-w-2xl mx-auto">
+          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center mx-auto mb-3 text-[#0284C7] shadow-sm">
+            <BrainCircuit className="w-6 h-6 sm:w-7 sm:h-7" />
+          </div>
+
+          <div className="inline-flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 px-3 py-1 rounded-full bg-[#E0F2FE] border border-[#0284C7]/30 text-[#0284C7] text-[11px] sm:text-xs font-bold mb-2 max-w-full">
+            {isSideBySide ? (
+              <>
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Mode Side-by-Side: <strong>{activeBatchDevices.length} Alat</strong> (Alat{' '}
+                  {batchRangeStart}–{batchRangeEnd} dari {totalSessionDevices})
                 </span>
-              )}
+              </>
+            ) : (
+              <>
+                <Cpu className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Alat: <strong className="font-mono">{firstTargetDevice}</strong>
+                </span>
+                {totalSessionDevices > 1 && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#0284C7] text-white text-[10px]">
+                    Alat {batchRangeStart} dari {totalSessionDevices}
+                  </span>
+                )}
+              </>
+            )}
+            {remainingAfterBatch.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-[#0284C7] text-white text-[10px]">
+                +{remainingAfterBatch.length} alat berikutnya
+              </span>
+            )}
+          </div>
+
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F172A]">
+            {isSideBySide
+              ? `Atur Kondisi Ruangan ${activeBatchDevices.length} Alat Sekaligus`
+              : 'Kenali Kondisi Ruangan Alat Ini'}
+          </h1>
+          <p className="text-xs text-[#475569] mt-1 leading-relaxed">
+            {isSideBySide ? (
+              <>
+                Isi form masing-masing alat secara berdampingan di bawah ini.{' '}
+                {remainingAfterBatch.length > 0
+                  ? `Setelah ${activeBatchDevices.length} alat ini selesai disimpan, sistem akan langsung melanjutkan ke ${remainingAfterBatch.length} alat berikutnya hingga tuntas.`
+                  : 'Pengaturan ini hanya dilakukan 1 kali per alat dan dapat diubah kapan saja di menu Pengaturan.'}
+              </>
+            ) : (
+              <>
+                Lengkapi seluruh pertanyaan di bawah ini secara berurutan (1 kali untuk alat{' '}
+                <strong className="font-mono text-[#0F172A]">{firstTargetDevice}</strong>). Dapat diubah kapan saja di menu Pengaturan.
+              </>
+            )}
+          </p>
+        </div>
+
+        {/* Overall Batch Progress Bar */}
+        <div className="mb-6 bg-white/95 backdrop-blur-sm rounded-2xl p-3.5 border border-slate-200 shadow-sm">
+          <div className="h-2 w-full bg-slate-200 rounded-full overflow-hidden">
+            <motion.div
+              initial={{ width: 0 }}
+              animate={{ width: `${overallBatchProgress}%` }}
+              className="h-full bg-[#0284C7] transition-all duration-300"
+            />
+          </div>
+          <div className="flex flex-wrap justify-between gap-2 mt-2 text-[10px] sm:text-[11px] font-mono text-[#475569] uppercase tracking-wider font-semibold">
+            <span>
+              {showSummary
+                ? isSideBySide
+                  ? `Ringkasan ${activeBatchDevices.length} Alat`
+                  : 'Ringkasan Ruangan'
+                : `${totalBatchAnswered} dari ${totalBatchQuestions} Pertanyaan Terjawab`}
+            </span>
+            <span>{overallBatchProgress}% Selesai</span>
+          </div>
+        </div>
+
+        {isFinishing ? (
+          <div className="bg-white rounded-3xl p-8 border border-slate-200 shadow-xl flex flex-col items-center justify-center py-16 text-center max-w-2xl mx-auto">
+            <div className="w-16 h-16 rounded-full bg-[#E0F2FE] flex items-center justify-center mb-5">
+              <Activity className="w-8 h-8 text-[#0284C7] animate-bounce" />
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[#0F172A]">Kenali Kondisi Ruangan Alat Ini</h1>
-            <p className="text-xs text-[#475569] mt-1 leading-relaxed">
-              Pengaturan ini hanya dilakukan <strong>1 kali</strong> untuk alat <strong className="font-mono text-[#0F172A]">{targetDeviceId}</strong> dan dapat diubah kapan saja di menu Pengaturan.
+            <h3 className="text-xl font-extrabold text-[#0F172A]">
+              Menyimpan Pengaturan {activeBatchDevices.length > 1 ? `${activeBatchDevices.length} Alat` : 'Ruangan'}...
+            </h3>
+            <p className="text-xs text-[#475569] mt-2">
+              {remainingAfterBatch.length > 0
+                ? `Melanjutkan ke ${Math.min(
+                    remainingAfterBatch.length,
+                    isDesktop ? MAX_DESKTOP_SIDE_BY_SIDE : 1
+                  )} alat berikutnya (${remainingAfterBatch.length} alat tersisa).`
+                : 'Semua alat selesai diatur! Menyiapkan Dashboard pemantauan Anda.'}
             </p>
           </div>
+        ) : showSummary ? (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-6"
+          >
+            <div className={sideBySideGridClass}>
+              {activeBatchDevices.map((devId, devIdx) => {
+                const sirkulasiVal = getEffectiveAnswer(devId, 'sirkulasi');
+                const polutanVal = getEffectiveAnswer(devId, 'polutan');
+                const isHighRisk =
+                  sirkulasiVal.toLowerCase().includes('tertutup') ||
+                  polutanVal.toLowerCase().includes('kompor') ||
+                  polutanVal.toLowerCase().includes('rokok');
+                const summaryText = aiSummariesByDevice[devId] || '';
 
-          {/* Progress Bar */}
-          <div className="mb-5 sm:mb-6">
-            <div className="h-2 w-full bg-slate-200 rounded-full overflow-hidden">
-              <motion.div
-                initial={{ width: 0 }}
-                animate={{ width: `${progress}%` }}
-                className="h-full bg-[#0284C7] transition-all duration-300"
-              />
-            </div>
-            <div className="flex justify-between mt-2 text-[10px] sm:text-[11px] font-mono text-[#475569] uppercase tracking-wider font-semibold">
-              <span>{isSummaryPage ? 'Ringkasan Ruangan' : `Langkah ${currentStep + 1} dari ${steps.length}`}</span>
-              <span>{progress}% Selesai</span>
-            </div>
-          </div>
-
-          {/* Step Card */}
-          <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-8 border border-slate-200 shadow-xl min-h-[360px] flex flex-col justify-between">
-            <AnimatePresence mode="wait">
-              {isFinishing ? (
-                <motion.div
-                  key="finishing"
-                  initial={{ opacity: 0, scale: 0.95 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  className="flex flex-col items-center justify-center py-16 text-center"
-                >
-                  <div className="w-16 h-16 rounded-full bg-[#E0F2FE] flex items-center justify-center mb-5">
-                    <Activity className="w-8 h-8 text-[#0284C7] animate-bounce" />
-                  </div>
-                  <h3 className="text-xl font-extrabold text-[#0F172A]">Menyimpan Pengaturan Ruangan...</h3>
-                  <p className="text-xs text-[#475569] mt-2">Menyiapkan halaman pemilihan perangkat pemantau Anda.</p>
-                </motion.div>
-              ) : isSummaryPage ? (
-                <motion.div
-                  key="summary"
-                  initial={{ opacity: 0, y: 15 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -15 }}
-                  className="space-y-5"
-                >
-                  <div>
-                    <span className="text-[10px] font-mono uppercase tracking-widest text-[#16A34A] font-bold">Pengaturan Selesai</span>
-                    <h2 className="text-xl font-extrabold text-[#0F172A] mt-1">Ringkasan Kondisi Ruangan Anda</h2>
-                    <p className="text-xs text-[#475569] mt-1">Periksa kembali data ruangan dan nomor WhatsApp darurat Anda.</p>
-                  </div>
-
-                  {/* AI Analysis Box */}
-                  <div className="p-5 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD]">
-                    {loadingSummary ? (
-                      <div className="py-6 flex flex-col items-center justify-center gap-2.5">
-                        <Brain className="w-7 h-7 text-[#0284C7] animate-spin" />
-                        <span className="text-xs font-mono text-[#0284C7] uppercase tracking-wider font-bold">
-                          Menyusun Analisis Profil Ruangan...
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="text-xs leading-relaxed text-[#0F172A] text-left">
-                        <span className="font-bold text-[#0284C7] block mb-1 uppercase tracking-wider text-[11px]">
-                          Analisis CarbonSense AI:
-                        </span>
-                        <span
-                          dangerouslySetInnerHTML={{
-                            __html: aiSummary.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                          }}
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Sensitivity Badge */}
+                return (
                   <div
-                    className={`p-4 rounded-2xl border flex items-start gap-3.5 ${
-                      isHighRisk ? 'bg-[#FFF7ED] border-[#FED7AA]' : 'bg-[#F0FDF4] border-[#BBF7D0]'
-                    }`}
+                    key={devId}
+                    className="bg-white rounded-2xl sm:rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-xl space-y-4"
                   >
-                    {isHighRisk ? (
-                      <ShieldAlert className="w-6 h-6 text-[#EA580C] shrink-0 mt-0.5" />
-                    ) : (
-                      <CheckCircle2 className="w-6 h-6 text-[#16A34A] shrink-0 mt-0.5" />
-                    )}
-                    <div>
-                      <h4 className={`font-bold text-xs ${isHighRisk ? 'text-[#EA580C]' : 'text-[#16A34A]'}`}>
-                        {isHighRisk ? 'Mode Peringatan Dini Lebih Cepat Aktif' : 'Mode Pemantauan Standar Aktif'}
-                      </h4>
-                      <p className="text-xs text-[#475569] mt-1 leading-relaxed">
-                        {isHighRisk
-                          ? 'Karena ruangan tertutup atau dekat dengan sumber gas/asap, sistem akan memberikan peringatan lebih awal saat udara mulai kurang bersih.'
-                          : 'Kondisi sirkulasi udara ruangan tergolong baik. Sistem akan memantau kebocoran gas secara terus-menerus 24 jam.'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Saved Room Options Pills */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                    {[
-                      { label: 'Lokasi Alat', val: answers.find(a => a?.id === 'lokasi')?.value || 'Dapur / Tempat Masak' },
-                      { label: 'Pertukaran Udara', val: answers.find(a => a?.id === 'sirkulasi')?.value || 'Jendela Sering Dibuka' },
-                      { label: 'Jumlah Orang', val: answers.find(a => a?.id === 'kapasitas')?.value || '1 - 2 Orang' },
-                      { label: 'Sumber Gas/Asap', val: answers.find(a => a?.id === 'polutan')?.value || 'Kompor Gas / Tabung LPG' },
-                      { label: 'Ukuran Ruangan', val: answers.find(a => a?.id === 'luas_ruang')?.value || 'Sedang' },
-                      { label: 'Alat Pengaman Lain', val: answers.find(a => a?.id === 'detektor_lain')?.value || 'Belum Ada' }
-                    ].map(item => (
-                      <div key={item.label} className="p-3 rounded-xl bg-[#F9FAFB] border border-slate-200">
-                        <span className="text-[10px] text-[#475569] block">{item.label}</span>
-                        <span className="font-bold text-[#0F172A]">{item.val}</span>
+                    <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-mono uppercase tracking-widest text-[#16A34A] font-bold block">
+                          Ringkasan Alat #{batchRangeStart + devIdx}
+                        </span>
+                        <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] font-mono truncate">
+                          {devId}
+                        </h2>
                       </div>
-                    ))}
-                  </div>
+                      <span className="px-2.5 py-1 rounded-full bg-[#DCFCE7] border border-[#86EFAC] text-[#15803D] text-[10px] font-bold shrink-0">
+                        Siap Disimpan
+                      </span>
+                    </div>
 
-                  {/* Registered WhatsApp Contacts */}
-                  <div className="p-4 rounded-2xl bg-[#F0FDF4] border border-[#BBF7D0]">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#16A34A] block mb-2 font-bold">
-                      Kontak Darurat WhatsApp Terdaftar ({contacts.length} Nomor):
-                    </span>
-                    <div className="space-y-1.5">
-                      {contacts.map((c, idx) => (
-                        <div key={idx} className="flex flex-wrap items-center justify-between gap-1 text-xs py-1 border-b border-[#BBF7D0]/60 last:border-0">
-                          <span className="font-bold text-[#0F172A]">{c.name || `Kontak ${idx + 1}`}</span>
-                          <span className="font-mono text-[#16A34A] font-semibold">{c.phone}</span>
+                    {/* AI Analysis Box */}
+                    <div className="p-4 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD]">
+                      {loadingSummary ? (
+                        <div className="py-5 flex flex-col items-center justify-center gap-2">
+                          <Brain className="w-6 h-6 text-[#0284C7] animate-spin" />
+                          <span className="text-[11px] font-mono text-[#0284C7] uppercase tracking-wider font-bold text-center">
+                            Menyusun Analisis Profil...
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-xs leading-relaxed text-[#0F172A] text-left">
+                          <span className="font-bold text-[#0284C7] block mb-1 uppercase tracking-wider text-[10px]">
+                            Analisis CarbonSense AI:
+                          </span>
+                          <span
+                            dangerouslySetInnerHTML={{
+                              __html: summaryText.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Sensitivity Badge */}
+                    <div
+                      className={`p-3.5 rounded-2xl border flex items-start gap-3 ${
+                        isHighRisk ? 'bg-[#FFF7ED] border-[#FED7AA]' : 'bg-[#F0FDF4] border-[#BBF7D0]'
+                      }`}
+                    >
+                      {isHighRisk ? (
+                        <ShieldAlert className="w-5 h-5 text-[#EA580C] shrink-0 mt-0.5" />
+                      ) : (
+                        <CheckCircle2 className="w-5 h-5 text-[#16A34A] shrink-0 mt-0.5" />
+                      )}
+                      <div>
+                        <h4
+                          className={`font-bold text-xs ${
+                            isHighRisk ? 'text-[#EA580C]' : 'text-[#16A34A]'
+                          }`}
+                        >
+                          {isHighRisk ? 'Mode Peringatan Dini Aktif' : 'Mode Pemantauan Standar Aktif'}
+                        </h4>
+                        <p className="text-[11px] text-[#475569] mt-0.5 leading-relaxed">
+                          {isHighRisk
+                            ? 'Ruangan tertutup atau dekat sumber gas/asap — peringatan dini aktif lebih cepat.'
+                            : 'Sirkulasi ruangan baik — pemantauan kebocoran gas aktif 24 jam.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Saved Room Options Pills */}
+                    <div className={`grid grid-cols-1 ${isSideBySide ? '' : 'sm:grid-cols-2'} gap-2 text-xs`}>
+                      {[
+                        { label: 'Lokasi Alat', val: getEffectiveAnswer(devId, 'lokasi') },
+                        { label: 'Pertukaran Udara', val: getEffectiveAnswer(devId, 'sirkulasi') },
+                        { label: 'Jumlah Orang', val: getEffectiveAnswer(devId, 'kapasitas') },
+                        { label: 'Sumber Gas/Asap', val: getEffectiveAnswer(devId, 'polutan') },
+                        { label: 'Ukuran Ruangan', val: getEffectiveAnswer(devId, 'luas_ruang') },
+                        { label: 'Alat Pengaman Lain', val: getEffectiveAnswer(devId, 'detektor_lain') }
+                      ].map(item => (
+                        <div key={item.label} className="p-2.5 rounded-xl bg-[#F9FAFB] border border-slate-200">
+                          <span className="text-[10px] text-[#475569] block">{item.label}</span>
+                          <span className="font-bold text-[#0F172A]">{item.val}</span>
                         </div>
                       ))}
                     </div>
                   </div>
+                );
+              })}
+            </div>
 
-                  <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-4 border-t border-slate-200">
-                    <button
-                      type="button"
-                      onClick={handleBack}
-                      className="py-2.5 sm:py-0 text-xs font-bold text-[#475569] hover:text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" /> Ubah Jawaban
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleFinish}
-                      className="px-6 py-3.5 sm:py-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      {pendingQueue.filter(id => id !== targetDeviceId && localStorage.getItem(`cs_device_onboarding_completed_${id}`) !== 'true').length > 0
-                        ? 'Simpan & Atur Alat Berikutnya'
-                        : 'Simpan & Masuk ke Dashboard'}{' '}
-                      <ArrowRight className="w-4 h-4 shrink-0" />
-                    </button>
-                  </div>
-                </motion.div>
-              ) : currentStepObj?.type === 'contacts_list' ? (
-                <motion.div
-                  key="contacts_step"
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -20 }}
-                  className="space-y-5 flex flex-col justify-between h-full"
-                >
-                  <div>
-                    <h2 className="text-xl font-extrabold text-[#0F172A]">{currentStepObj.title}</h2>
-                    <p className="text-xs text-[#475569] mt-1">{currentStepObj.desc}</p>
-                  </div>
+            {/* Summary Action Bar */}
+            <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-md flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setShowSummary(false)}
+                className="py-2.5 sm:py-0 text-xs font-bold text-[#475569] hover:text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" /> Ubah Jawaban
+              </button>
+              <button
+                type="button"
+                onClick={handleFinishBatch}
+                className="px-6 py-3.5 sm:py-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span>
+                  {remainingAfterBatch.length > 0
+                    ? activeBatchDevices.length > 1
+                      ? `Simpan ${activeBatchDevices.length} Alat & Lanjut (${remainingAfterBatch.length} Alat Tersisa)`
+                      : `Simpan & Atur Alat Berikutnya (${remainingAfterBatch.length} Tersisa)`
+                    : activeBatchDevices.length > 1
+                    ? `Simpan ${activeBatchDevices.length} Alat & Masuk ke Dashboard`
+                    : 'Simpan & Masuk ke Dashboard'}
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+          </motion.div>
+        ) : (
+          /* Scrollable Vertical Form(s): 1 column on mobile / single device, side-by-side up to 3 on desktop */
+          <form onSubmit={handleProceedToSummary} className="space-y-6">
+            {formError && (
+              <div className="p-4 rounded-2xl bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
 
-                  {contactError && (
-                    <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs font-semibold">
-                      {contactError}
-                    </div>
-                  )}
+            <div className={sideBySideGridClass}>
+              {activeBatchDevices.map((devId, devIdx) => {
+                const devAnswered = getDeviceAnsweredCount(devId);
+                const devComplete = devAnswered === questions.length;
 
-                  <div className="space-y-3 my-2">
-                    {contacts.map((contact, idx) => (
-                      <div key={idx} className="p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200 space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono uppercase tracking-wider text-[#0284C7] font-bold">
-                            Kontak Darurat #{idx + 1}
-                          </span>
-                          {contacts.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveContactRow(idx)}
-                              className="text-[11px] text-[#DC2626] hover:underline font-semibold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" /> Hapus
-                            </button>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="block text-[10px] text-[#475569] mb-1 font-semibold">
-                              Nama Kontak (Misal: Suami / Ibu / Satpam)
-                            </label>
-                            <input
-                              type="text"
-                              value={contact.name}
-                              onChange={(e) => handleContactChange(idx, 'name', e.target.value)}
-                              placeholder="Contoh: Bpk. Budi"
-                              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                            />
+                return (
+                  <div
+                    key={devId}
+                    className={
+                      isSideBySide
+                        ? 'bg-white/75 rounded-3xl p-4 border-2 border-[#BAE6FD] shadow-sm space-y-4'
+                        : 'space-y-5'
+                    }
+                  >
+                    {/* Per-Device Header (shown prominently in Side-by-Side mode) */}
+                    {isSideBySide && (
+                      <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-8 h-8 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/25 flex items-center justify-center text-[#0284C7] shrink-0">
+                              <Cpu className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-mono uppercase tracking-wider text-[#0284C7] font-bold block leading-none">
+                                Alat #{batchRangeStart + devIdx}
+                              </span>
+                              <h2 className="text-sm font-extrabold font-mono text-[#0F172A] truncate mt-0.5">
+                                {devId}
+                              </h2>
+                            </div>
                           </div>
-                          <div>
-                            <label className="block text-[10px] text-[#475569] mb-1 font-semibold">
-                              Nomor WhatsApp (Format +62 / 08)
-                            </label>
-                            <input
-                              type="tel"
-                              value={contact.phone}
-                              onChange={(e) => handleContactChange(idx, 'phone', e.target.value)}
-                              placeholder="+6281234567890"
-                              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-
-                    <button
-                      type="button"
-                      onClick={handleAddContactRow}
-                      className="w-full py-2.5 rounded-xl border border-dashed border-[#0284C7]/50 text-[#0284C7] hover:bg-[#F0F9FF] text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" /> Tambah Nomor WhatsApp Lain
-                    </button>
-                    <p className="text-[11px] text-[#475569] leading-relaxed">
-                      Saat terdeteksi kebocoran gas berbahaya, Anda dapat langsung menekan tombol darurat untuk mengirim pesan peringatan ke nomor-nomor di atas.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-4 border-t border-slate-200">
-                    <button
-                      type="button"
-                      onClick={handleBack}
-                      className="py-2.5 sm:py-0 text-xs font-bold text-[#475569] hover:text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <ArrowLeft className="w-4 h-4" /> Kembali
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveContactsStep}
-                      className="px-6 py-3.5 sm:py-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      Lihat Ringkasan <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key={currentStep}
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -20 }}
-                  className="space-y-5 flex flex-col justify-between h-full"
-                >
-                  <div>
-                    <h2 className="text-xl font-extrabold text-[#0F172A]">{currentStepObj?.title}</h2>
-                    <p className="text-xs text-[#475569] mt-1">{currentStepObj?.desc}</p>
-                  </div>
-
-                  <div className="space-y-2.5 my-3">
-                    {currentStepObj?.options?.map((opt) => {
-                      const isSelected =
-                        opt === 'Lainnya'
-                          ? Boolean(showCustomBox)
-                          : currentAnswerVal === opt && !showCustomBox;
-                      return (
-                        <button
-                          type="button"
-                          key={opt}
-                          onClick={() => handleSelectOption(opt)}
-                          className={`w-full p-3.5 sm:p-4 rounded-2xl border text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0284C7] shadow-sm'
-                              : 'bg-[#F9FAFB] border-slate-200 text-[#0F172A] hover:border-[#0284C7]/50 hover:bg-white'
-                          }`}
-                        >
-                          <span className="font-bold text-sm leading-snug">
-                            {opt === 'Lainnya' ? 'Lainnya (Tulis Sendiri)...' : opt}
-                          </span>
                           <span
-                            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                              isSelected ? 'border-[#0284C7] bg-[#0284C7]' : 'border-slate-300'
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                              devComplete
+                                ? 'bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC]'
+                                : 'bg-[#F0F9FF] text-[#0284C7] border border-[#BAE6FD]'
                             }`}
                           >
-                            {isSelected && <span className="w-2 h-2 rounded-full bg-white" />}
+                            {devComplete ? 'Lengkap ✓' : `${devAnswered}/${questions.length}`}
                           </span>
-                        </button>
-                      );
-                    })}
-
-                    {showCustomBox && currentStepObj && (
-                      <div className="p-4 rounded-2xl bg-[#F0F9FF] border border-[#0284C7]/40 space-y-3 mt-2">
-                        <label className="block text-xs font-bold text-[#0284C7]">Tuliskan Jawaban Anda:</label>
-                        <input
-                          type="text"
-                          value={
-                            customTextValue[currentStepObj.id] !== undefined
-                              ? customTextValue[currentStepObj.id]
-                              : !isCurrentAnswerPreset
-                              ? currentAnswerVal
-                              : ''
-                          }
-                          onChange={(e) =>
-                            setCustomTextValue(prev => ({ ...prev, [currentStepObj.id]: e.target.value }))
-                          }
-                          placeholder={currentStepObj.customPlaceholder || 'Ketik jawaban Anda...'}
-                          className="w-full px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-base sm:text-sm text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                          autoFocus
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveCustomOption(currentStepObj.id)}
-                          className="w-full py-2.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all cursor-pointer"
-                        >
-                          Simpan Jawaban &amp; Lanjut -&gt;
-                        </button>
+                        </div>
+                        <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-300 ${
+                              devComplete ? 'bg-[#16A34A]' : 'bg-[#0284C7]'
+                            }`}
+                            style={{ width: `${Math.round((devAnswered / questions.length) * 100)}%` }}
+                          />
+                        </div>
                       </div>
                     )}
-                  </div>
 
-                  <div className="flex items-center justify-between pt-4 border-t border-slate-200">
-                    {currentStep > 0 ? (
-                      <button
-                        type="button"
-                        onClick={handleBack}
-                        className="text-xs font-bold text-[#475569] hover:text-[#0F172A] flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <ArrowLeft className="w-4 h-4" /> Kembali
-                      </button>
-                    ) : (
-                      <span />
-                    )}
-                    {currentAnswerVal && (
-                      <button
-                        type="button"
-                        onClick={() => setCurrentStep(prev => Math.min(prev + 1, steps.length))}
-                        className="text-xs font-bold text-[#0284C7] hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        Langkah Berikutnya <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    {/* Questions 1..6 for this device */}
+                    {questions.map((q, qIdx) => {
+                      const effectiveVal = getEffectiveAnswer(devId, q.id);
+                      const isCustomActive = Boolean(customModeByDevice[devId]?.[q.id]);
+                      const isAnswered = Boolean(effectiveVal);
+
+                      return (
+                        <div
+                          key={`${devId}-${q.id}`}
+                          id={`onboarding-q-${devId}-${q.id}`}
+                          className={`bg-white rounded-2xl ${
+                            isSideBySide ? 'p-4' : 'sm:rounded-3xl p-5 sm:p-6'
+                          } border shadow-sm transition-colors ${
+                            isAnswered ? 'border-[#0284C7]/45' : 'border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5 mb-3">
+                            <span
+                              className={`w-6 h-6 sm:w-7 sm:h-7 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5 ${
+                                isAnswered
+                                  ? 'bg-[#0284C7] text-white'
+                                  : 'bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/20'
+                              }`}
+                            >
+                              {isAnswered ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : qIdx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <h3
+                                className={`${
+                                  isSideBySide ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
+                                } font-extrabold text-[#0F172A] leading-snug`}
+                              >
+                                {q.title}
+                              </h3>
+                              <p className="text-[11px] sm:text-xs text-[#475569] mt-0.5 leading-relaxed">
+                                {q.desc}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div
+                            className={`grid grid-cols-1 ${
+                              isSideBySide ? '' : 'sm:grid-cols-2'
+                            } gap-2`}
+                          >
+                            {q.options.map(opt => {
+                              const isSelected =
+                                opt === 'Lainnya'
+                                  ? isCustomActive
+                                  : !isCustomActive && answersByDevice[devId]?.[q.id] === opt;
+                              return (
+                                <button
+                                  type="button"
+                                  key={opt}
+                                  onClick={() => handleSelectOption(devId, q, opt)}
+                                  className={`w-full ${
+                                    isSideBySide ? 'p-2.5 sm:p-3 rounded-xl' : 'p-3.5 rounded-2xl'
+                                  } border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0284C7] shadow-xs'
+                                      : 'bg-[#F9FAFB] border-slate-200 text-[#0F172A] hover:border-[#0284C7]/50 hover:bg-white'
+                                  }`}
+                                >
+                                  <span
+                                    className={`font-bold leading-snug ${
+                                      isSideBySide ? 'text-xs' : 'text-xs sm:text-sm'
+                                    }`}
+                                  >
+                                    {opt === 'Lainnya' ? 'Lainnya (Tulis Sendiri)' : opt}
+                                  </span>
+                                  <span
+                                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                      isSelected
+                                        ? 'border-[#0284C7] bg-[#0284C7]'
+                                        : 'border-slate-300'
+                                    }`}
+                                  >
+                                    {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {q.allowCustom && isCustomActive && (
+                            <div className="mt-2.5 p-3 rounded-xl bg-[#F0F9FF] border border-[#0284C7]/35 space-y-1.5">
+                              <label className="block text-[11px] font-bold text-[#0284C7]">
+                                Tuliskan Jawaban Anda:
+                              </label>
+                              <input
+                                type="text"
+                                value={customTextByDevice[devId]?.[q.id] || ''}
+                                onChange={(e) => handleCustomTextChange(devId, q.id, e.target.value)}
+                                placeholder={q.customPlaceholder || 'Ketik jawaban Anda...'}
+                                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-base sm:text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        </div>
+                );
+              })}
+            </div>
+
+            {/* Bottom Submit Action */}
+            <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-md flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+              <div className="text-xs text-[#475569]">
+                <strong className="text-[#0F172A]">
+                  {totalBatchAnswered} / {totalBatchQuestions}
+                </strong>{' '}
+                pertanyaan terjawab
+                {isSideBySide && ` (${activeBatchDevices.length} alat pada batch ini)`}.
+                {remainingAfterBatch.length > 0 && (
+                  <span className="block text-[11px] text-[#0284C7] font-semibold mt-0.5">
+                    Setelah ini masih ada {remainingAfterBatch.length} alat lagi yang akan langsung dilanjutkan otomatis.
+                  </span>
+                )}
+              </div>
+              <button
+                type="submit"
+                className="px-6 py-3.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              >
+                <span>
+                  {isSideBySide
+                    ? `Lihat Ringkasan ${activeBatchDevices.length} Alat & Simpan`
+                    : 'Lihat Ringkasan & Simpan'}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </form>
+        )}
       </main>
 
       <footer className="py-5 text-center text-xs text-[#475569] border-t border-slate-200 bg-white">

@@ -2,6 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, ArrowLeft } from 'lucide-react';
 import { api } from '../lib/api';
+import {
+  sanitizeEmergencyContacts,
+  getStoredEmergencyContacts,
+  saveEmergencyContactsLocally
+} from '../components/EmergencyContactsModal';
 
 export default function UserLogin() {
   const navigate = useNavigate();
@@ -88,6 +93,8 @@ export default function UserLogin() {
       localStorage.removeItem('cs_ai_personality');
       localStorage.removeItem('cs_onboarding_answers');
       localStorage.removeItem('cs_purchase_status');
+      localStorage.removeItem('cs_emergency_contacts');
+      sessionStorage.removeItem('cs_skip_emergency_this_register');
 
       // Store user details in localStorage
       localStorage.setItem('cs_user', JSON.stringify({ username: response.user.username, email: response.user.email }));
@@ -98,8 +105,6 @@ export default function UserLogin() {
       const emailVal = response.user.email;
       const userPersonality = localStorage.getItem(`cs_ai_personality_${emailVal}`);
       const userAnswers = localStorage.getItem(`cs_onboarding_answers_${emailVal}`);
-      const userContacts = localStorage.getItem(`cs_emergency_contacts_${emailVal}`);
-      const hasOnboarded = localStorage.getItem(`cs_onboarding_completed_${emailVal}`) === 'true';
 
       if (userPersonality) {
         localStorage.setItem('cs_ai_personality', userPersonality);
@@ -113,8 +118,18 @@ export default function UserLogin() {
         localStorage.removeItem('cs_onboarding_answers');
       }
 
-      if (userContacts) {
-        localStorage.setItem('cs_emergency_contacts', userContacts);
+      // Sync emergency contacts from DB (or user-scoped localStorage) and require popup warning if missing
+      const dbContacts = sanitizeEmergencyContacts(response.user.emergencyContacts);
+      const localUserContacts = getStoredEmergencyContacts(emailVal);
+      const effectiveContacts = dbContacts.length > 0 ? dbContacts : localUserContacts;
+
+      if (effectiveContacts.length > 0) {
+        saveEmergencyContactsLocally(emailVal, effectiveContacts);
+        sessionStorage.removeItem('cs_require_emergency_contact');
+      } else {
+        localStorage.removeItem(`cs_emergency_contacts_${emailVal}`);
+        localStorage.removeItem('cs_emergency_contacts');
+        sessionStorage.setItem('cs_require_emergency_contact', 'true');
       }
 
       setLoading(false);

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { CarbonSenseLanding } from './components/generated/CarbonSenseLanding';
 import UserLogin from './pages/UserLogin';
@@ -10,6 +10,75 @@ import Settings from './pages/Settings';
 import SelectDevice from './pages/SelectDevice';
 import Dashboard from './pages/Dashboard';
 import UserProfile from './pages/UserProfile';
+import EmergencyContactsModal, {
+  getStoredEmergencyContacts,
+  sanitizeEmergencyContacts,
+  saveEmergencyContactsLocally
+} from './components/EmergencyContactsModal';
+import { api } from './lib/api';
+
+// Gate that checks if logged-in user has emergency WhatsApp contacts configured.
+// Shows mandatory warning popup on login / protected pages until filled.
+function EmergencyContactGate({ email, children }: { email: string; children: React.ReactNode }) {
+  const [needsContact, setNeedsContact] = useState<boolean>(() => {
+    if (sessionStorage.getItem('cs_skip_emergency_this_register') === 'true') return false;
+    if (sessionStorage.getItem('cs_require_emergency_contact') === 'true') return true;
+    return getStoredEmergencyContacts(email).length === 0;
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const skippedOnRegister = sessionStorage.getItem('cs_skip_emergency_this_register') === 'true';
+    const localContacts = getStoredEmergencyContacts(email);
+
+    if (localContacts.length > 0) {
+      setNeedsContact(false);
+    } else if (!skippedOnRegister) {
+      setNeedsContact(true);
+    }
+
+    // Also sync with backend DB in case contacts were saved on another device/browser
+    api.users
+      .getEmergencyContacts(email)
+      .then(res => {
+        if (cancelled) return;
+        const dbContacts = sanitizeEmergencyContacts(res.emergencyContacts);
+        if (dbContacts.length > 0) {
+          saveEmergencyContactsLocally(email, dbContacts);
+          sessionStorage.removeItem('cs_require_emergency_contact');
+          setNeedsContact(false);
+        } else if (!skippedOnRegister && localContacts.length === 0) {
+          setNeedsContact(true);
+        }
+      })
+      .catch(() => {
+        // Keep local check if backend temporarily unreachable
+      });
+
+    const handleUpdated = () => {
+      if (getStoredEmergencyContacts(email).length > 0) {
+        setNeedsContact(false);
+      }
+    };
+    window.addEventListener('cs-emergency-contacts-updated', handleUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('cs-emergency-contacts-updated', handleUpdated);
+    };
+  }, [email]);
+
+  return (
+    <>
+      {children}
+      <EmergencyContactsModal
+        isOpen={needsContact}
+        email={email}
+        mode="login_warning"
+        onSaved={() => setNeedsContact(false)}
+      />
+    </>
+  );
+}
 
 // Auth Guards (Business Flow: Login/Register -> Select Device -> 1x Per-Device Onboarding -> Dashboard)
 function UserGuard({ children }: { children: React.ReactNode }) {
@@ -17,13 +86,13 @@ function UserGuard({ children }: { children: React.ReactNode }) {
   
   if (!userEmail) return <Navigate to="/login" replace />;
   
-  return <>{children}</>;
+  return <EmergencyContactGate email={userEmail}>{children}</EmergencyContactGate>;
 }
 
 function OnboardingGuard({ children }: { children: React.ReactNode }) {
   const userEmail = localStorage.getItem('cs_user_email');
   if (!userEmail) return <Navigate to="/login" replace />;
-  return <>{children}</>;
+  return <EmergencyContactGate email={userEmail}>{children}</EmergencyContactGate>;
 }
 
 function AdminGuard({ children }: { children: React.ReactNode }) {
