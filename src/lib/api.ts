@@ -156,7 +156,14 @@ export const api = {
       return body;
     },
 
-    async updateTelemetry(data: { id: string; ppm?: string | number; status?: string; skipFirebaseSync?: boolean }): Promise<Device> {
+    async updateTelemetry(data: {
+      id: string;
+      ppm?: string | number;
+      mq135_ppm?: string | number;
+      mq4_ppm?: string | number;
+      status?: string;
+      skipFirebaseSync?: boolean;
+    }): Promise<Device> {
       const res = await fetch(`${API_BASE_URL}/api/devices/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

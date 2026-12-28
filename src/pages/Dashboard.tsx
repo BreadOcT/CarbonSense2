@@ -7,10 +7,11 @@ import { useEffect, useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Activity, History, AlertTriangle, Wind, Clock, ChevronDown,
-  ArrowLeft, Settings as SettingsIcon, Download,
+  Settings as SettingsIcon, Download,
   Table, Brain, ShoppingCart, Info, Clock as ClockIcon, ShieldAlert,
-  Maximize2, Minimize2, User, LogOut, Cpu, Cloud, Monitor, CheckCircle, XCircle, X,
-  Sparkles, Send, Plug, Wifi, Phone, Menu, Check, MessageSquare, Plus, Trash2
+  Maximize2, Minimize2, User, LogOut, Cpu, Monitor, CheckCircle, X,
+  Sparkles, Send, Plug, Wifi, Phone, Menu, Check, MessageSquare, Plus, Trash2, Bell, BellRing, BellOff,
+  Calendar, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -21,6 +22,14 @@ import { api } from '../lib/api';
 import { ref, onValue, update } from 'firebase/database';
 import { rtdb } from '../lib/firebase';
 import { generateSimpleAdvice, generateChatResponse } from '../lib/ai';
+import {
+  getNotificationPermission,
+  requestPushNotificationPermission,
+  sendSystemPushNotification,
+  PushPermissionState
+} from '../lib/notifications';
+import { isDeviceOnboarded } from '../components/GasAnomalyNotifier';
+import WifiConfigModal from '../components/WifiConfigModal';
 
 declare module 'jspdf' {
   interface jsPDF {
@@ -59,7 +68,9 @@ export default function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlDeviceId = searchParams.get('deviceId');
   const [carbonLevel, setCarbonLevel] = useState<number | null>(null);
+  const [lpgLevel, setLpgLevel] = useState<number | null>(null);
   const [showReactivationPopup, setShowReactivationPopup] = useState(false);
+  const [showWifiModal, setShowWifiModal] = useState(false);
   const [hasShownOfflinePopup, setHasShownOfflinePopup] = useState(false);
   const lastKnownPingRef = useRef<number | null>(null);
   const [activationStep, setActivationStep] = useState(0);
@@ -68,6 +79,54 @@ export default function Dashboard() {
   const [isSimpleMode, setIsSimpleMode] = useState<boolean>(() => {
     return localStorage.getItem('cs_simple_mode') === 'true';
   });
+  const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
+    getNotificationPermission()
+  );
+
+  useEffect(() => {
+    const syncPerm = () => setPushPermission(getNotificationPermission());
+    window.addEventListener('cs-push-permission-changed', syncPerm);
+    return () => window.removeEventListener('cs-push-permission-changed', syncPerm);
+  }, []);
+
+  const handlePushButtonClick = async () => {
+    if (pushPermission === 'denied') {
+      alert(
+        'Izin notifikasi diblokir oleh browser Anda. Silakan izinkan Notifikasi pada pengaturan situs browser agar popup notifikasi push dapat muncul.'
+      );
+      return;
+    }
+
+    let currentPerm: PushPermissionState = pushPermission;
+    if (currentPerm === 'default') {
+      currentPerm = await requestPushNotificationPermission();
+      setPushPermission(currentPerm);
+      if (currentPerm === 'granted') {
+        await sendSystemPushNotification({
+          title: 'Notifikasi Push CarbonSense Aktif',
+          body: 'Perangkat ini siap menerima popup peringatan anomali gas secara real-time.',
+          tag: 'carbonsense-push-ready',
+          url: '/dashboard',
+          severity: 'info',
+          requireInteraction: false
+        });
+      }
+      return;
+    }
+
+    // Already granted (or unsupported OS push -> still trigger responsive in-app popup test)
+    window.dispatchEvent(
+      new CustomEvent('cs-gas-anomaly-notify', {
+        detail: {
+          deviceId: deviceId || 'CS-TEST',
+          roomName: aiPersonality?.lokasi || 'Tes Notifikasi Anomali',
+          ppm: 850,
+          severity: 'warning',
+          isTest: true
+        }
+      })
+    );
+  };
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([
     { name: 'Kontak Utama', phone: '+6281234567890' }
@@ -398,14 +457,20 @@ export default function Dashboard() {
   }, [chatMessages, isTyping, showChatHistory, isChatFullscreen]);
 
   const [isDeviceOffline, setIsDeviceOffline] = useState(false);
-  const [isDiagnosticOpen, setIsDiagnosticOpen] = useState(false);
+  const [isNavMenuOpen, setIsNavMenuOpen] = useState(false);
   const [lastUpdateTime, setLastUpdateTime] = useState<number>(Date.now());
+  const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+  const [livePulseTick, setLivePulseTick] = useState<number>(0);
   const initialPingRef = useRef<number | null>(null);
   const isInitialCheckedRef = useRef(false);
   const hasReceivedFirebaseRef = useRef<boolean>(false);
   const prevFbPpmRef = useRef<number | null>(null);
+  const prevFbMq135RawRef = useRef<number | null>(null);
+  const prevFbLegacyPpmRef = useRef<number | null>(null);
+  const prevFbMq4Ref = useRef<number | null>(null);
   const prevFbPingRef = useRef<number | null>(null);
-  const diagnosticRef = useRef<HTMLDivElement>(null);
+  const lastWsSnapshotAtRef = useRef<number>(0);
+  const navMenuRef = useRef<HTMLDivElement>(null);
 
   const [historyRegistry, setHistoryRegistry] = useState<
     Record<string, { timestamp: string; value: number }[]>
@@ -460,6 +525,66 @@ export default function Dashboard() {
   const [isPointsDropdownOpen, setIsPointsDropdownOpen] = useState(false);
   const [activeLogTab, setActiveLogTab] = useState<'sensor' | 'alert'>('sensor');
 
+  // Adaptive telemetry recording intervals: 30 minutes (safe/normal) vs 5 seconds (danger > 1200 PPM)
+  const NORMAL_RECORD_INTERVAL_MS = 30 * 60 * 1000;
+  const DANGER_RECORD_INTERVAL_MS = 5 * 1000;
+  const lastRecordedAtRef = useRef<number>(0);
+  const lastRecordedDangerRef = useRef<boolean>(false);
+
+  // Color-coded Calendar DatePicker state
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const calendarPopoverRef = useRef<HTMLDivElement>(null);
+  const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
+
+  useEffect(() => {
+    const parts = selectedDate.split('-');
+    if (parts.length === 3) {
+      const y = Number(parts[0]);
+      const m = Number(parts[1]) - 1;
+      if (!isNaN(y) && !isNaN(m)) {
+        setCalendarMonth({ year: y, month: m });
+      }
+    }
+  }, [selectedDate]);
+
+  useEffect(() => {
+    if (!isCalendarOpen) return;
+    const handleClickOutsideCal = (e: MouseEvent) => {
+      if (calendarPopoverRef.current && !calendarPopoverRef.current.contains(e.target as Node)) {
+        setIsCalendarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutsideCal);
+    return () => document.removeEventListener('mousedown', handleClickOutsideCal);
+  }, [isCalendarOpen]);
+
+  const dateHistorySummary = useMemo(() => {
+    const map: Record<string, { status: 'safe' | 'danger'; count: number; maxPpm: number }> = {};
+    for (const item of localHistory) {
+      const ts = parseInt(item.timestamp, 10);
+      if (isNaN(ts)) continue;
+      const d = new Date(ts);
+      const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const val = Number(item.value) || 0;
+      const prev = map[dateKey];
+      if (!prev) {
+        map[dateKey] = {
+          status: val > 1200 ? 'danger' : 'safe',
+          count: 1,
+          maxPpm: val
+        };
+      } else {
+        prev.count += 1;
+        if (val > prev.maxPpm) prev.maxPpm = val;
+        if (val > 1200) prev.status = 'danger';
+      }
+    }
+    return map;
+  }, [localHistory]);
+
   const filterOptionLabels: Record<string, string> = {
     '15': '15 Menit',
     '30': '30 Menit',
@@ -509,17 +634,41 @@ export default function Dashboard() {
       }
     }
 
-    let activeDevs: string[] = [];
+    let rawActiveDevs: string[] = [];
     try {
       const parsed = activeDevsStr ? JSON.parse(activeDevsStr) : [];
-      activeDevs = Array.isArray(parsed) ? parsed : [];
+      rawActiveDevs = Array.isArray(parsed) ? parsed : [];
     } catch (e) {
       console.error(e);
+    }
+
+    // STRICT ONBOARDING GATE: Only devices that have completed onboarding may appear in Dashboard
+    const activeDevs = rawActiveDevs.filter(id => typeof id === 'string' && isDeviceOnboarded(id));
+    if (activeDevs.length !== rawActiveDevs.length) {
+      localStorage.setItem('cs_active_devices', JSON.stringify(activeDevs));
     }
     setActiveDeviceIds(activeDevs);
 
     if (activeDevs.length === 0) {
-      navigate('/select-device');
+      // If there are unonboarded devices pending, force user to complete onboarding first
+      let pendingUnonboarded: string[] = [];
+      try {
+        const pendingParsed = JSON.parse(localStorage.getItem('cs_pending_onboarding_devices') || '[]');
+        if (Array.isArray(pendingParsed)) {
+          pendingUnonboarded = pendingParsed.filter(id => !isDeviceOnboarded(id));
+        }
+      } catch {
+        // ignore
+      }
+      if (pendingUnonboarded.length === 0) {
+        pendingUnonboarded = rawActiveDevs.filter(id => !isDeviceOnboarded(id));
+      }
+      if (pendingUnonboarded.length > 0) {
+        localStorage.setItem('cs_pending_onboarding_devices', JSON.stringify(pendingUnonboarded));
+        navigate(`/onboarding?deviceId=${encodeURIComponent(pendingUnonboarded[0])}`);
+      } else {
+        navigate('/select-device');
+      }
       return;
     }
 
@@ -535,6 +684,10 @@ export default function Dashboard() {
     }
 
     if (urlDeviceId && !activeDevs.includes(urlDeviceId)) {
+      if (!isDeviceOnboarded(urlDeviceId)) {
+        navigate(`/onboarding?deviceId=${encodeURIComponent(urlDeviceId)}`);
+        return;
+      }
       setAccessDenied(true);
       return;
     }
@@ -542,33 +695,36 @@ export default function Dashboard() {
     setPurchaseStatus(savedPurchase);
   }, [urlDeviceId, navigate]);
 
-  // Handle click outside diagnostics dropdown to close it
+  // Handle click outside account/settings navbar dropdown to close it
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (diagnosticRef.current && !diagnosticRef.current.contains(event.target as Node)) {
-        setIsDiagnosticOpen(false);
+      if (navMenuRef.current && !navMenuRef.current.contains(event.target as Node)) {
+        setIsNavMenuOpen(false);
       }
     };
-    if (isDiagnosticOpen) {
+    if (isNavMenuOpen) {
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [isDiagnosticOpen]);
+  }, [isNavMenuOpen]);
 
   // Load history and per-device room profile + chat history when deviceId changes
   useEffect(() => {
     if (!deviceId) return;
 
+    // Strict safeguard: never load Dashboard data for an unonboarded device
+    if (!isDeviceOnboarded(deviceId)) {
+      navigate(`/onboarding?deviceId=${encodeURIComponent(deviceId)}`);
+      return;
+    }
+
     localStorage.setItem('cs_current_device_id', deviceId);
 
-    // Load per-device room profile
+    // Load strictly this device's own onboarded room profile (never fall back to generic/bogus data)
     const email = localStorage.getItem('cs_user_email') || '';
-    const deviceProfileStr =
-      localStorage.getItem(`cs_ai_personality_${deviceId}`) ||
-      (email && localStorage.getItem(`cs_ai_personality_${email}`)) ||
-      localStorage.getItem('cs_ai_personality');
+    const deviceProfileStr = localStorage.getItem(`cs_ai_personality_${deviceId}`);
 
     if (deviceProfileStr) {
       try {
@@ -621,24 +777,40 @@ export default function Dashboard() {
     isInitialCheckedRef.current = false;
     hasReceivedFirebaseRef.current = false;
     prevFbPpmRef.current = null;
+    prevFbMq135RawRef.current = null;
+    prevFbLegacyPpmRef.current = null;
+    prevFbMq4Ref.current = null;
     prevFbPingRef.current = null;
+    lastWsSnapshotAtRef.current = 0;
     initialPingRef.current = null;
     lastKnownPingRef.current = null;
     lastSyncedPpmRef.current = null;
     lastSyncedStatusRef.current = null;
     lastDbSyncTimeRef.current = 0;
+    lastRecordedAtRef.current = 0;
+    lastRecordedDangerRef.current = false;
+    setRealtimeConnected(false);
+    setCarbonLevel(null);
+    setLpgLevel(null);
 
     const key = `cs_history_${deviceId}`;
     const saved = localStorage.getItem(key);
     let localCached: { timestamp: string; value: number }[] = saved ? JSON.parse(saved) : [];
 
-    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    localCached = localCached.filter((item: any) => parseInt(item.timestamp) > sevenDaysAgo);
+    // Keep up to 90 days of history for color-coded calendar visibility
+    const ninetyDaysAgo = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    localCached = localCached.filter((item: any) => parseInt(item.timestamp, 10) > ninetyDaysAgo);
     localStorage.setItem(key, JSON.stringify(localCached));
+
+    if (localCached.length > 0) {
+      const latestLocal = localCached[localCached.length - 1];
+      lastRecordedAtRef.current = parseInt(latestLocal.timestamp, 10) || 0;
+      lastRecordedDangerRef.current = Number(latestLocal.value) > 1200;
+    }
 
     setHistoryRegistry(prev => ({ ...prev, [deviceId]: localCached }));
 
-    // Fetch persistent telemetry history from Database so logs never disappear after logout/re-login
+    // Fetch persistent telemetry history from Database so logs & calendar colors never disappear
     api.devices
       .getHistory(deviceId, 5000)
       .then(dbLogs => {
@@ -653,8 +825,16 @@ export default function Dashboard() {
             }
           }
           const merged = Array.from(mergedMap.values())
-            .sort((a, b) => parseInt(a.timestamp) - parseInt(b.timestamp))
+            .sort((a, b) => parseInt(a.timestamp, 10) - parseInt(b.timestamp, 10))
             .slice(-5000);
+          if (merged.length > 0) {
+            const latestMerged = merged[merged.length - 1];
+            const latestTs = parseInt(latestMerged.timestamp, 10) || 0;
+            if (latestTs > lastRecordedAtRef.current) {
+              lastRecordedAtRef.current = latestTs;
+              lastRecordedDangerRef.current = Number(latestMerged.value) > 1200;
+            }
+          }
           localStorage.setItem(key, JSON.stringify(merged));
           return { ...prev, [deviceId]: merged };
         });
@@ -696,42 +876,118 @@ export default function Dashboard() {
   }, [deviceId]);
 
   // Listen to Firebase Realtime Database for device telemetry in real-time
+  // Primary: Firebase RTDB WebSocket (onValue) for instant millisecond push
+  // Fallback: Lightweight 2-second REST sync so header stays 100% real-time even if WebSocket stalls
   useEffect(() => {
     if (!deviceId || accessDenied) return;
 
     let isInitialLoad = true;
+    let cancelled = false;
+    let wsHasConnected = false;
+    const FIREBASE_RTDB_URL =
+      'https://carbonsense-iot-default-rtdb.asia-southeast1.firebasedatabase.app';
     const deviceRef = ref(rtdb, deviceId);
 
-    const unsubscribe = onValue(deviceRef, snapshot => {
-      const data = snapshot.val();
-      if (!data) return;
+    const parseSensorNumber = (val: unknown): number | null => {
+      if (val === undefined || val === null || val === '--' || val === '') return null;
+      const cleaned = typeof val === 'string' ? val.replace(/[^0-9.-]/g, '') : val;
+      if (cleaned === '' || cleaned === '-' || cleaned === '.') return null;
+      const num = Number(cleaned);
+      return Number.isFinite(num) ? Math.round(num) : null;
+    };
+
+    const applyRealtimeSnapshot = (data: any, source: 'ws' | 'rest') => {
+      if (cancelled || !data || typeof data !== 'object') return;
 
       hasReceivedFirebaseRef.current = true;
+      setRealtimeConnected(true);
 
-      const rawPpm = data.nilai_ppm !== undefined ? data.nilai_ppm : data.ppm;
-      const ppmVal =
-        rawPpm !== undefined && rawPpm !== '--' && rawPpm !== null && !isNaN(Number(rawPpm))
-          ? Number(rawPpm)
+      const explicitMq135 = parseSensorNumber(data.mq135_ppm ?? data.nilai_mq135 ?? data.mq135);
+      const legacyPpm = parseSensorNumber(data.nilai_ppm ?? data.ppm);
+      const mq4Val = parseSensorNumber(
+        data.mq4_ppm ?? data.nilai_mq4 ?? data.mq4 ?? data.lpg_ppm ?? data.nilai_lpg ?? data.lpg
+      );
+      const pingVal =
+        data.ping !== undefined && data.ping !== null && !isNaN(Number(data.ping))
+          ? Number(data.ping)
           : null;
-      const pingVal = data.ping !== undefined && !isNaN(Number(data.ping)) ? Number(data.ping) : null;
       const rawStatus = data.status ? String(data.status).trim() : '';
       const isStatusOffline = rawStatus.toLowerCase() === 'offline';
 
-      // Detect if new telemetry (PPM change or ping heartbeat change) just arrived in Firebase
+      const mq135ExplicitChanged =
+        !isInitialLoad && explicitMq135 !== null && explicitMq135 !== prevFbMq135RawRef.current;
+      const legacyPpmChanged =
+        !isInitialLoad && legacyPpm !== null && legacyPpm !== prevFbLegacyPpmRef.current;
+      const mq4Changed = !isInitialLoad && mq4Val !== null && mq4Val !== prevFbMq4Ref.current;
+      const pingChanged = !isInitialLoad && pingVal !== null && pingVal !== prevFbPingRef.current;
+
+      // Resolve MQ-135 cleanly without stale key shadowing:
+      // Prefer explicit mq135_ppm, unless legacy nilai_ppm just updated while mq135_ppm stayed static
+      const ppmVal =
+        !isInitialLoad && legacyPpmChanged && !mq135ExplicitChanged && legacyPpm !== null
+          ? legacyPpm
+          : explicitMq135 ?? legacyPpm;
+
+      const effectivePeakPpm =
+        ppmVal !== null || mq4Val !== null ? Math.max(ppmVal ?? 0, mq4Val ?? 0) : null;
+
+      // Detect if ANY live telemetry (MQ-135, legacy nilai_ppm, MQ-4, or ping heartbeat) just changed
       const hasTelemetryChanged =
         !isInitialLoad &&
-        ((ppmVal !== null && ppmVal !== prevFbPpmRef.current) ||
-          (pingVal !== null && pingVal !== prevFbPingRef.current));
+        (mq135ExplicitChanged ||
+          legacyPpmChanged ||
+          mq4Changed ||
+          pingChanged ||
+          (ppmVal !== null && ppmVal !== prevFbPpmRef.current));
 
+      prevFbMq135RawRef.current = explicitMq135;
+      prevFbLegacyPpmRef.current = legacyPpm;
+      prevFbMq4Ref.current = mq4Val;
       prevFbPpmRef.current = ppmVal;
       prevFbPingRef.current = pingVal;
 
+      // Always push live sensor readings straight to the top "Kondisi Kualitas Udara" header immediately
+      // (use functional setter to avoid redundant React re-renders when values are unchanged)
+      if (ppmVal !== null) {
+        setCarbonLevel(prev => (prev === ppmVal ? prev : ppmVal));
+      } else if (explicitMq135 === null && legacyPpm === null) {
+        setCarbonLevel(prev => (prev === null ? prev : null));
+      }
+
+      if (mq4Val !== null) {
+        setLpgLevel(prev => (prev === mq4Val ? prev : mq4Val));
+      } else {
+        setLpgLevel(prev => (prev === null ? prev : null));
+      }
+
+      const isWifiResetting =
+        isStatusOffline &&
+        String(data.wifi_status || '').trim().toLowerCase() === 'resetting' &&
+        !data.wifi_cmd_pending;
       let effectiveOffline = isStatusOffline;
 
-      // If device was marked Offline in Firebase, but has active PPM (> 0) or new PPM/ping just arrived, wake it up immediately!
-      if (isStatusOffline && ppmVal !== null && (hasTelemetryChanged || ppmVal > 0)) {
+      // Auto-heal stale wifi_status="resetting" when ESP32 is already back online (status != Offline)
+      if (
+        !isStatusOffline &&
+        String(data.wifi_status || '').trim().toLowerCase() === 'resetting' &&
+        !data.wifi_cmd_pending
+      ) {
+        update(deviceRef, {
+          wifi_status: 'connected',
+          wifi_message: data.wifi_ssid ? `Terhubung ke WiFi: ${data.wifi_ssid}` : ''
+        }).catch(() => {});
+      }
+
+      // If device was marked Offline in Firebase, wake it up ONLY when new telemetry actually changed
+      // (never bounce an intentional Offline / WiFi-Reset back to Online just because old PPM > 0 remains!)
+      if (
+        isStatusOffline &&
+        !isWifiResetting &&
+        effectivePeakPpm !== null &&
+        hasTelemetryChanged
+      ) {
         effectiveOffline = false;
-        const targetWakeStatus = ppmVal > 1200 ? 'Warning' : 'Online';
+        const targetWakeStatus = effectivePeakPpm > 1200 ? 'Warning' : 'Online';
         update(deviceRef, {
           status: targetWakeStatus,
           lastActive: 'Baru saja'
@@ -740,7 +996,9 @@ export default function Dashboard() {
         api.devices
           .updateTelemetry({
             id: deviceId,
-            ppm: ppmVal,
+            ppm: effectivePeakPpm,
+            mq135_ppm: ppmVal ?? undefined,
+            mq4_ppm: mq4Val ?? undefined,
             status: targetWakeStatus,
             skipFirebaseSync: true
           })
@@ -749,80 +1007,149 @@ export default function Dashboard() {
           );
       }
 
-      setIsDeviceOffline(effectiveOffline);
+      setIsDeviceOffline(prev => (prev === effectiveOffline ? prev : effectiveOffline));
+
+      const wasInitial = isInitialLoad;
       isInitialLoad = false;
 
-      if (ppmVal !== null) {
-        setCarbonLevel(ppmVal);
+      if (effectivePeakPpm !== null && !effectiveOffline) {
+        const nowMs = Date.now();
 
-        setHistoryRegistry(registry => {
-          const hist = registry[deviceId] || [];
-          const nowStr = Date.now().toString();
-          const lastEntry = hist[hist.length - 1];
-          if (
-            lastEntry &&
-            Date.now() - Number(lastEntry.timestamp) < 1500 &&
-            lastEntry.value === ppmVal
-          ) {
-            return registry;
-          }
-          const newEntry = { timestamp: nowStr, value: ppmVal };
-
-          const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-          const updated = [...hist, newEntry]
-            .filter(item => parseInt(item.timestamp) > sevenDaysAgo)
-            .slice(-5000);
-
-          localStorage.setItem(`cs_history_${deviceId}`, JSON.stringify(updated));
-          return { ...registry, [deviceId]: updated };
-        });
-
-        if (!effectiveOffline) {
-          setLastUpdateTime(Date.now());
-
-          if (ppmVal > 1200) {
-            setConsecutiveDangerCount(c => {
-              const nextCount = c + 1;
-              if (nextCount >= 1 && !hasTriggeredDangerRef.current) {
-                setHasTriggeredDanger(true);
-                setIsDangerPopupOpen(true);
-                loadDangerRecommendation(ppmVal);
-              }
-              return nextCount;
-            });
-          } else {
-            setConsecutiveDangerCount(0);
-            if (ppmVal <= 1200) {
-              setHasTriggeredDanger(false);
-            }
-          }
-
-          const targetStatus = ppmVal > 1200 ? 'Warning' : 'Online';
-          const nowMs = Date.now();
-          if (
-            ppmVal !== lastSyncedPpmRef.current ||
-            targetStatus !== lastSyncedStatusRef.current ||
-            nowMs - lastDbSyncTimeRef.current >= 30000
-          ) {
-            lastSyncedPpmRef.current = ppmVal;
-            lastSyncedStatusRef.current = targetStatus;
-            lastDbSyncTimeRef.current = nowMs;
-
-            api.devices
-              .updateTelemetry({
-                id: deviceId,
-                ppm: ppmVal,
-                status: targetStatus,
-                skipFirebaseSync: true
-              })
-              .catch(err => console.error('Failed to sync telemetry to database:', err));
+        // Advance live heartbeat timestamp only on real push events, initial load, or actual value changes
+        // (keeps the 5-minute offline inactivity detector accurate during REST fallback sync)
+        if (source === 'ws' || wasInitial || hasTelemetryChanged) {
+          setLastUpdateTime(nowMs);
+          if (hasTelemetryChanged || (source === 'ws' && !wasInitial)) {
+            setLivePulseTick(t => t + 1);
           }
         }
+
+        const isDangerNow =
+          effectivePeakPpm > 1200 ||
+          rawStatus.toLowerCase() === 'bahaya' ||
+          rawStatus.toLowerCase() === 'warning';
+
+        if (effectivePeakPpm > 1200) {
+          setConsecutiveDangerCount(c => {
+            const nextCount = c + 1;
+            if (nextCount >= 1 && !hasTriggeredDangerRef.current) {
+              setHasTriggeredDanger(true);
+              setIsDangerPopupOpen(true);
+              loadDangerRecommendation(effectivePeakPpm);
+            }
+            return nextCount;
+          });
+        } else {
+          setConsecutiveDangerCount(0);
+          if (effectivePeakPpm <= 1200) {
+            setHasTriggeredDanger(false);
+          }
+        }
+
+        // Never hold back incoming Firebase telemetry: record every live push / telemetry change immediately
+        // into raw history & database; interval limiting (30 min safe / 5 sec danger) is applied ONLY to
+        // the Chart & bottom "Catatan Rutin Udara" table (via intervalFilteredHistory).
+        const shouldIngestTelemetry =
+          wasInitial || hasTelemetryChanged || (source === 'ws' && !wasInitial);
+
+        if (shouldIngestTelemetry) {
+          lastRecordedAtRef.current = nowMs;
+          lastRecordedDangerRef.current = isDangerNow;
+          const recordedVal = effectivePeakPpm;
+
+          setHistoryRegistry(registry => {
+            const hist = registry[deviceId] || [];
+            const lastItem = hist[hist.length - 1];
+            const lastTs = lastItem ? parseInt(lastItem.timestamp, 10) : 0;
+            // Avoid exact duplicate millisecond/identical initial reload entry
+            if (wasInitial && lastItem && Number(lastItem.value) === recordedVal && nowMs - lastTs < 3000) {
+              return registry;
+            }
+            const newEntry = { timestamp: String(nowMs), value: recordedVal };
+            const ninetyDaysAgo = nowMs - 90 * 24 * 60 * 60 * 1000;
+            const updated = [...hist, newEntry]
+              .filter(item => parseInt(item.timestamp, 10) > ninetyDaysAgo)
+              .slice(-5000);
+            localStorage.setItem(`cs_history_${deviceId}`, JSON.stringify(updated));
+            return { ...registry, [deviceId]: updated };
+          });
+
+          const targetStatus = isDangerNow ? 'Warning' : 'Online';
+          lastSyncedPpmRef.current = recordedVal;
+          lastSyncedStatusRef.current = targetStatus;
+          lastDbSyncTimeRef.current = nowMs;
+
+          api.devices
+            .updateTelemetry({
+              id: deviceId,
+              ppm: recordedVal,
+              mq135_ppm: ppmVal ?? undefined,
+              mq4_ppm: mq4Val ?? undefined,
+              status: targetStatus,
+              skipFirebaseSync: true
+            })
+            .catch(err => console.error('Failed to sync telemetry to database:', err));
+        }
       }
-    });
+    };
+
+    const fetchRealtimeRestSnapshot = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(
+          `${FIREBASE_RTDB_URL}/${encodeURIComponent(deviceId)}.json?t=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (data && !cancelled) {
+          applyRealtimeSnapshot(data, 'rest');
+        }
+      } catch {
+        // Silent retry on next tick; WebSocket listener remains active
+      }
+    };
+
+    const unsubscribe = onValue(
+      deviceRef,
+      snapshot => {
+        wsHasConnected = true;
+        lastWsSnapshotAtRef.current = Date.now();
+        applyRealtimeSnapshot(snapshot.val(), 'ws');
+      },
+      err => {
+        wsHasConnected = false;
+        console.error('Firebase RTDB realtime listener error (falling back to REST sync):', err);
+      }
+    );
+
+    // Immediate initial REST fetch so live readings appear right away without waiting for WS handshake
+    fetchRealtimeRestSnapshot();
+
+    // Lightweight REST fallback: only polls every 5s as a safety net when WebSocket is already active
+    // (or every 2s if WebSocket has not connected yet), avoiding 1-second re-render churn when Offline
+    const restSyncTimer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      const elapsedSinceWs = Date.now() - lastWsSnapshotAtRef.current;
+      if (wsHasConnected && elapsedSinceWs < 5000) return;
+      if (!wsHasConnected && elapsedSinceWs < 1800) return;
+      fetchRealtimeRestSnapshot();
+    }, 2000);
+
+    const handleResumeSync = () => {
+      if (document.visibilityState !== 'hidden') {
+        fetchRealtimeRestSnapshot();
+      }
+    };
+    window.addEventListener('online', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
 
     return () => {
+      cancelled = true;
       unsubscribe();
+      window.clearInterval(restSyncTimer);
+      window.removeEventListener('online', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
     };
   }, [deviceId, accessDenied]);
 
@@ -967,10 +1294,46 @@ export default function Dashboard() {
     return false;
   }, [filterOption, customStart, customEnd]);
 
-  const processedChartData = useMemo(() => {
-    const sortedAll = [...localHistory]
+  // Apply adaptive interval filter to historical data for clean Chart, Table & CSV/PDF exports:
+  // - Safe/Normal data (<= 1200 PPM): 1 data point per 30 minutes (~48 pts/day)
+  // - Danger data (> 1200 PPM): kept per 5 seconds (plus state transitions into/out of danger)
+  const intervalFilteredHistory = useMemo(() => {
+    const sorted = [...localHistory]
       .filter(item => item && item.timestamp !== undefined && !isNaN(Number(item.value)))
       .sort((a, b) => parseInt(a.timestamp, 10) - parseInt(b.timestamp, 10));
+
+    const kept: { timestamp: string; value: number }[] = [];
+    let lastKeptTs = 0;
+    let lastKeptDanger = false;
+
+    for (const item of sorted) {
+      const ts = parseInt(item.timestamp, 10);
+      const val = Number(item.value);
+      const isDanger = val > 1200;
+
+      if (kept.length === 0) {
+        kept.push({ timestamp: String(ts), value: val });
+        lastKeptTs = ts;
+        lastKeptDanger = isDanger;
+        continue;
+      }
+
+      const requiredGap = isDanger ? DANGER_RECORD_INTERVAL_MS : NORMAL_RECORD_INTERVAL_MS;
+      const elapsed = ts - lastKeptTs;
+      const stateChanged = isDanger !== lastKeptDanger;
+
+      if (stateChanged || elapsed >= requiredGap) {
+        kept.push({ timestamp: String(ts), value: val });
+        lastKeptTs = ts;
+        lastKeptDanger = isDanger;
+      }
+    }
+
+    return kept;
+  }, [localHistory]);
+
+  const processedChartData = useMemo(() => {
+    const sortedAll = [...intervalFilteredHistory];
 
     const formatTimeLabel = (ts: number, showSeconds: boolean) => {
       const d = new Date(ts);
@@ -1087,7 +1450,7 @@ export default function Dashboard() {
 
     return aggregated;
   }, [
-    localHistory,
+    intervalFilteredHistory,
     filterOption,
     dataPointsLimit,
     isGreaterOrEqual60Min,
@@ -1097,7 +1460,7 @@ export default function Dashboard() {
   ]);
 
   const displayedHistory = useMemo(() => {
-    let filtered = [...localHistory];
+    let filtered = [...intervalFilteredHistory];
     let startTime = 0;
     let endTime = Date.now();
 
@@ -1147,8 +1510,8 @@ export default function Dashboard() {
 
     return filtered
       .sort((a, b) => parseInt(b.timestamp) - parseInt(a.timestamp))
-      .slice(0, 50);
-  }, [localHistory, filterOption, selectedDate, customStart, customEnd]);
+      .slice(0, 100);
+  }, [intervalFilteredHistory, filterOption, selectedDate, customStart, customEnd]);
 
   const hasChartData = useMemo(() => {
     if (filterOption === 'live') {
@@ -1157,8 +1520,10 @@ export default function Dashboard() {
     return processedChartData.some(item => item.value !== null);
   }, [processedChartData, filterOption]);
 
-  const isAlert = carbonLevel !== null && carbonLevel > 1200;
-  const isWarning = carbonLevel !== null && carbonLevel >= 700 && carbonLevel <= 1200;
+  const peakCurrentPpm = Math.max(carbonLevel ?? 0, lpgLevel ?? 0);
+  const isAlert = (carbonLevel !== null || lpgLevel !== null) && peakCurrentPpm > 1200;
+  const isWarning =
+    (carbonLevel !== null || lpgLevel !== null) && peakCurrentPpm >= 700 && peakCurrentPpm <= 1200;
 
   // WhatsApp Emergency Message Helper
   const sendWhatsAppEmergency = (contact?: EmergencyContact) => {
@@ -1543,24 +1908,18 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#F0F9FF] text-[#0F172A] font-sans flex flex-col justify-between pt-16 sm:pt-[72px]">
-      {/* Top Navbar */}
-      <nav className="fixed top-0 left-0 right-0 z-[100] isolate pointer-events-auto bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 sm:h-[72px] flex items-center justify-between gap-2 relative z-10">
-          {/* Left: Back & Brand + Device Switcher */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 relative z-20">
-            <Link
-              to="/select-device"
-              className="inline-flex items-center justify-center min-h-[40px] min-w-[40px] p-2 hover:bg-slate-100 rounded-xl transition-colors text-[#475569] hover:text-[#0284C7] group shrink-0 relative z-20 pointer-events-auto cursor-pointer select-none"
-              title="Kembali ke Pilih Alat"
-            >
-              <ArrowLeft className="w-5 h-5 group-hover:-translate-x-1 transition-transform pointer-events-none" />
-            </Link>
+      {/* Top Navbar (Simplified & Layman-Friendly) */}
+      <nav className="fixed top-0 left-0 right-0 z-[100] isolate pointer-events-auto bg-white border-b border-slate-200 shadow-2xs">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 sm:h-[72px] flex items-center justify-between gap-2.5 sm:gap-4 relative z-10">
+          {/* Left: Brand Logo + Roomy Room/Device Switcher */}
+          <div className="flex items-center gap-2 sm:gap-3.5 min-w-0 flex-1">
             <Link
               to="/"
-              className="inline-flex items-center gap-2 min-h-[40px] py-1 px-1.5 rounded-xl shrink-0 relative z-20 pointer-events-auto cursor-pointer select-none"
+              className="inline-flex items-center gap-2 min-h-[40px] py-1 rounded-xl shrink-0 cursor-pointer select-none"
+              title="Beranda CarbonSense"
             >
               <span
-                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl shadow-md pointer-events-none"
+                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl shadow-md pointer-events-none shrink-0"
                 style={{ background: 'linear-gradient(135deg, #0284C7, #0369A1)' }}
               >
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
@@ -1569,20 +1928,20 @@ export default function Dashboard() {
                   <circle cx="12" cy="12" r="3.2" fill="#FFFFFF" />
                 </svg>
               </span>
-              <span className="font-black text-base tracking-tight hidden sm:block text-[#0F172A] pointer-events-none">
+              <span className="font-black text-base tracking-tight hidden md:block text-[#0F172A] pointer-events-none">
                 CARBONSENSE
               </span>
             </Link>
 
-            {/* Quick Device Dropdown */}
+            {/* Roomy Room & Device Switcher (never squished) */}
             {!accessDenied && activeDeviceIds.length > 0 && (
-              <div className="flex items-center gap-1.5 bg-[#F9FAFB] border border-slate-200 px-2.5 sm:px-3 min-h-[40px] py-1.5 rounded-xl min-w-0 max-w-[145px] sm:max-w-[270px] relative z-20 pointer-events-auto">
-                <Cpu className="w-3.5 h-3.5 text-[#0284C7] shrink-0 pointer-events-none" />
+              <div className="flex items-center gap-2 bg-[#F8FAFC] hover:bg-[#F0F9FF] border border-slate-200 hover:border-[#0284C7]/40 px-3 min-h-[40px] py-1.5 rounded-xl min-w-0 flex-1 max-w-[230px] sm:max-w-[340px] transition-colors">
+                <Cpu className="w-4 h-4 text-[#0284C7] shrink-0 pointer-events-none" />
                 <select
                   value={deviceId}
                   onChange={(e) => setDeviceId(e.target.value)}
-                  aria-label="Pilih Perangkat"
-                  className="bg-transparent text-xs font-mono font-bold text-[#0F172A] focus:outline-none cursor-pointer truncate w-full min-h-[32px] pointer-events-auto"
+                  aria-label="Pilih Ruangan atau Alat"
+                  className="bg-transparent text-xs sm:text-sm font-bold text-[#0F172A] focus:outline-none cursor-pointer truncate w-full min-h-[30px]"
                 >
                   {activeDeviceIds.map(id => {
                     let devRoom = 'Ruangan Utama';
@@ -1592,9 +1951,10 @@ export default function Dashboard() {
                     } catch {
                       // ignore
                     }
+                    const displayRoom = id === deviceId ? roomName : devRoom;
                     return (
                       <option key={id} value={id}>
-                        {id} ({id === deviceId ? roomName : devRoom})
+                        {displayRoom} • {id}
                       </option>
                     );
                   })}
@@ -1603,182 +1963,174 @@ export default function Dashboard() {
             )}
           </div>
 
-          {/* Center Network Status Pill (Desktop) */}
-          {deviceId && !accessDenied && (
-            <div ref={diagnosticRef} className="hidden lg:block relative shrink-0 z-20 pointer-events-auto">
+          {/* Right: Notification Button + Clean Account/Settings Dropdown (Desktop) / Burger (Mobile) */}
+          <div className="flex items-center gap-2 text-xs shrink-0">
+            {/* Notification Toggle Button */}
+            <button
+              type="button"
+              onClick={handlePushButtonClick}
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 min-h-[40px] min-w-[40px] py-2 rounded-xl border font-bold transition cursor-pointer select-none ${
+                pushPermission === 'granted'
+                  ? 'bg-[#DCFCE7] border-[#86EFAC] text-[#15803D] hover:bg-[#BBF7D0]'
+                  : pushPermission === 'denied'
+                  ? 'bg-slate-100 border-slate-300 text-slate-500'
+                  : 'bg-[#FFFBEB] border-[#F59E0B]/50 text-[#B45309] hover:bg-[#FEF3C7]'
+              }`}
+              aria-label="Notifikasi Peringatan Gas"
+              title={
+                pushPermission === 'granted'
+                  ? 'Notifikasi Aktif — Klik untuk tes popup peringatan'
+                  : pushPermission === 'denied'
+                  ? 'Notifikasi diblokir browser'
+                  : 'Aktifkan Notifikasi Peringatan Bahaya Gas'
+              }
+            >
+              {pushPermission === 'granted' ? (
+                <BellRing className="w-4 h-4 shrink-0 pointer-events-none" />
+              ) : pushPermission === 'denied' ? (
+                <BellOff className="w-4 h-4 shrink-0 pointer-events-none" />
+              ) : (
+                <Bell className="w-4 h-4 shrink-0 pointer-events-none" />
+              )}
+              <span className="hidden sm:inline pointer-events-none">
+                {pushPermission === 'granted'
+                  ? 'Notif Aktif'
+                  : pushPermission === 'denied'
+                  ? 'Notif Off'
+                  : 'Aktifkan Notif'}
+              </span>
+            </button>
+
+            {/* Desktop Account & Menu Dropdown */}
+            <div ref={navMenuRef} className="hidden sm:block relative">
               <button
                 type="button"
-                onClick={() => setIsDiagnosticOpen(!isDiagnosticOpen)}
-                className="inline-flex items-center justify-center gap-2.5 px-4 min-h-[40px] py-2 rounded-full bg-[#F9FAFB] hover:bg-slate-100 border border-slate-200 text-xs transition cursor-pointer relative z-20 pointer-events-auto select-none"
-                title="Klik untuk melihat detail jalur koneksi alat"
+                onClick={() => setIsNavMenuOpen(prev => !prev)}
+                className={`inline-flex items-center justify-center gap-2 px-3.5 min-h-[40px] py-2 rounded-xl border font-bold transition cursor-pointer select-none ${
+                  isNavMenuOpen
+                    ? 'bg-[#0284C7] text-white border-[#0284C7]'
+                    : 'bg-[#F0F9FF] text-[#0F172A] border-[#BAE6FD] hover:border-[#0284C7]'
+                }`}
+                aria-expanded={isNavMenuOpen}
+                aria-label="Menu Akun dan Pengaturan"
               >
                 <span
-                  className={`w-2 h-2 rounded-full pointer-events-none ${
-                    isDeviceOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A] animate-pulse'
+                  className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black shrink-0 ${
+                    isNavMenuOpen ? 'bg-white/20 text-white' : 'bg-[#0284C7] text-white'
+                  }`}
+                >
+                  {(userProfile?.username || 'U').charAt(0).toUpperCase()}
+                </span>
+                <span className="max-w-[110px] truncate">
+                  {userProfile?.username || 'Menu'}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 shrink-0 transition-transform ${
+                    isNavMenuOpen ? 'rotate-180' : ''
                   }`}
                 />
-                <span className="text-[#0F172A] font-semibold pointer-events-none">
-                  {isDeviceOffline ? 'ESP32 Offline • Terputus' : 'ESP32 Online • Aktif'}
-                </span>
-                <span className="text-slate-300 pointer-events-none">|</span>
-                <span className="text-[#475569] font-mono text-[11px] pointer-events-none">
-                  Sinkron: {new Date(lastUpdateTime).toLocaleTimeString('id-ID')}
-                </span>
               </button>
 
-              <AnimatePresence>
-                {isDiagnosticOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -10, scale: 0.96 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -10, scale: 0.96 }}
-                    transition={{ duration: 0.2 }}
-                    className="absolute left-1/2 -translate-x-1/2 mt-3 w-80 p-5 rounded-3xl bg-white border border-slate-200 shadow-2xl z-50 text-left"
-                  >
-                    <div className="flex flex-col gap-3">
-                      <div className="text-[11px] font-mono text-[#475569] uppercase tracking-wider font-bold">
-                        Pemeriksaan Jalur Koneksi Alat
-                      </div>
+              {isNavMenuOpen && (
+                <div className="absolute right-0 mt-2 w-72 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 overflow-hidden py-1.5 text-left">
+                  {/* Account Summary Header */}
+                  <div className="px-4 py-2.5 border-b border-slate-100">
+                    <p className="text-xs font-extrabold text-[#0F172A] truncate">
+                      {userProfile?.username || 'Pengguna'}
+                    </p>
+                    <p className="text-[11px] text-[#64748B] truncate">
+                      {userProfile?.email || localStorage.getItem('cs_user_email') || ''}
+                    </p>
+                  </div>
 
-                      <div className="flex items-center justify-between px-2 py-3 relative">
-                        <div className="absolute left-8 right-8 top-1/2 -translate-y-1/2 h-1 bg-slate-200 z-0 rounded-full">
-                          <div
-                            className={`h-full transition-all duration-500 rounded-full ${
-                              isDeviceOffline ? 'w-0' : 'w-full bg-[#16A34A]'
-                            }`}
-                          />
-                        </div>
+                  <div className="p-1.5 space-y-0.5">
+                    {deviceId && !accessDenied && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleSimpleMode();
+                          setIsNavMenuOpen(false);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl hover:bg-[#F8FAFC] flex items-center justify-between gap-2 text-xs text-[#0F172A] font-semibold transition cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Monitor className="w-4 h-4 text-[#0284C7] shrink-0" />
+                          <span>Mode Tampilan</span>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-[#E0F2FE] text-[#0284C7] text-[10px] font-extrabold">
+                          {isSimpleMode ? 'Sederhana' : 'Detail'}
+                        </span>
+                      </button>
+                    )}
 
-                        <div className="flex flex-col items-center gap-1 z-10">
-                          <div
-                            className={`w-10 h-10 rounded-full flex items-center justify-center border-2 ${
-                              isDeviceOffline
-                                ? 'bg-slate-100 border-slate-300 text-slate-400'
-                                : 'bg-[#DCFCE7] border-[#16A34A] text-[#16A34A]'
-                            }`}
-                          >
-                            <Cpu className="w-5 h-5" />
-                          </div>
-                          <span className="text-[10px] font-bold text-[#0F172A]">Alat</span>
-                        </div>
+                    <Link
+                      to="/select-device"
+                      onClick={() => setIsNavMenuOpen(false)}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[#F8FAFC] flex items-center gap-2.5 text-xs text-[#0F172A] font-semibold transition"
+                    >
+                      <Cpu className="w-4 h-4 text-[#0284C7] shrink-0" />
+                      <span>Pilih / Tambah Alat</span>
+                    </Link>
 
-                        {isDeviceOffline && (
-                          <div className="absolute left-[30%] top-1/2 -translate-y-1/2 z-20">
-                            <div className="w-5 h-5 bg-[#DC2626] rounded-full flex items-center justify-center shadow">
-                              <X className="w-3 h-3 text-white" />
-                            </div>
-                          </div>
-                        )}
+                    <Link
+                      to={deviceId ? `/settings?deviceId=${encodeURIComponent(deviceId)}` : '/settings'}
+                      onClick={() => setIsNavMenuOpen(false)}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[#F8FAFC] flex items-center gap-2.5 text-xs text-[#0F172A] font-semibold transition"
+                    >
+                      <SettingsIcon className="w-4 h-4 text-[#0284C7] shrink-0" />
+                      <span>Atur Kondisi Ruangan</span>
+                    </Link>
 
-                        <div className="flex flex-col items-center gap-1 z-10">
-                          <div
-                            className={`w-10 h-10 rounded-full flex items-center justify-center border-2 ${
-                              isDeviceOffline
-                                ? 'bg-slate-100 border-slate-300 text-slate-400'
-                                : 'bg-[#DCFCE7] border-[#16A34A] text-[#16A34A]'
-                            }`}
-                          >
-                            <Cloud className="w-5 h-5" />
-                          </div>
-                          <span className="text-[10px] font-bold text-[#0F172A]">Server</span>
-                        </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsNavMenuOpen(false);
+                        setShowWifiModal(true);
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[#F8FAFC] flex items-center gap-2.5 text-xs text-[#0F172A] font-semibold transition cursor-pointer text-left"
+                    >
+                      <Wifi className="w-4 h-4 text-[#0284C7] shrink-0" />
+                      <span>Reset &amp; Setup WiFi Alat</span>
+                    </button>
 
-                        <div className="flex flex-col items-center gap-1 z-10">
-                          <div
-                            className={`w-10 h-10 rounded-full flex items-center justify-center border-2 ${
-                              isDeviceOffline
-                                ? 'bg-slate-100 border-slate-300 text-slate-400'
-                                : 'bg-[#DCFCE7] border-[#16A34A] text-[#16A34A]'
-                            }`}
-                          >
-                            <Monitor className="w-5 h-5" />
-                          </div>
-                          <span className="text-[10px] font-bold text-[#0F172A]">Layar</span>
-                        </div>
-                      </div>
+                    <Link
+                      to="/profile"
+                      onClick={() => setIsNavMenuOpen(false)}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[#F8FAFC] flex items-center gap-2.5 text-xs text-[#0F172A] font-semibold transition"
+                    >
+                      <User className="w-4 h-4 text-[#0284C7] shrink-0" />
+                      <span>Profil &amp; Kontak Darurat</span>
+                    </Link>
+                  </div>
 
-                      <div className="border-t border-slate-200 pt-3 text-xs leading-relaxed">
-                        {isDeviceOffline ? (
-                          <div className="text-[#DC2626] space-y-1.5">
-                            <div className="font-bold flex items-center gap-1.5">
-                              <XCircle className="w-4 h-4" /> Alat Sedang Mati / Terputus
-                            </div>
-                            <p className="text-[11px] text-[#475569]">
-                              Alat tidak mengirim data dalam 5 menit terakhir. Pastikan kabel daya menyala dan WiFi rumah aktif.
-                            </p>
-                          </div>
-                        ) : (
-                          <div className="text-[#16A34A] space-y-1">
-                            <div className="font-bold flex items-center gap-1.5">
-                              <CheckCircle className="w-4 h-4" /> Koneksi Alat Lancar &amp; Aktif
-                            </div>
-                            <p className="text-[11px] text-[#475569]">
-                              Data kualitas udara dikirim secara langsung dari sensor ke layar Anda.
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
-
-          {/* Right: Mode Toggle, Navigation Links, Mobile Menu Button */}
-          <div className="flex items-center gap-1.5 sm:gap-2 text-xs shrink-0 relative z-20 pointer-events-auto">
-            {deviceId && !accessDenied && (
-              <button
-                type="button"
-                onClick={toggleSimpleMode}
-                className={`inline-flex items-center justify-center text-[11px] sm:text-xs px-3 sm:px-3.5 min-h-[40px] py-2 rounded-xl border transition-all gap-1 font-bold cursor-pointer relative z-20 pointer-events-auto select-none ${
-                  isSimpleMode
-                    ? 'border-[#0284C7] bg-[#E0F2FE] text-[#0284C7]'
-                    : 'border-slate-200 bg-white text-[#475569] hover:border-[#0284C7] hover:text-[#0284C7]'
-                }`}
-                title="Ganti Mode Tampilan (Sederhana / Detail Teknis)"
-              >
-                <span className="hidden sm:inline pointer-events-none">
-                  {isSimpleMode ? 'Mode Sederhana' : 'Mode Detail'}
-                </span>
-                <span className="sm:hidden pointer-events-none">{isSimpleMode ? 'Simpel' : 'Detail'}</span>
-              </button>
-            )}
-
-            <div className="hidden lg:flex items-center gap-2 relative z-20 pointer-events-auto">
-              <Link
-                to="/select-device"
-                className="inline-flex items-center justify-center px-3.5 min-h-[40px] py-2 rounded-xl text-[#475569] hover:text-[#0284C7] border border-slate-200 bg-white hover:bg-[#F0F9FF] font-semibold transition relative z-20 pointer-events-auto cursor-pointer select-none"
-              >
-                Ganti Alat
-              </Link>
-              <Link
-                to={deviceId ? `/settings?deviceId=${encodeURIComponent(deviceId)}` : '/settings'}
-                className="inline-flex items-center justify-center px-3.5 min-h-[40px] py-2 rounded-xl text-[#475569] hover:text-[#0284C7] border border-slate-200 bg-white hover:bg-[#F0F9FF] font-semibold transition relative z-20 pointer-events-auto cursor-pointer select-none"
-              >
-                Pengaturan AI
-              </Link>
-              <Link
-                to="/profile"
-                className="inline-flex items-center justify-center gap-2 px-3.5 min-h-[40px] py-2 rounded-xl bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/30 hover:bg-[#0284C7] hover:text-white transition font-bold relative z-20 pointer-events-auto cursor-pointer select-none"
-              >
-                <span className="w-2 h-2 rounded-full bg-current pointer-events-none" />
-                <span className="pointer-events-none">{userProfile?.username || 'Pelanggan'}</span>
-              </Link>
-              <button
-                type="button"
-                onClick={() => setShowReactivationPopup(true)}
-                className="inline-flex items-center justify-center px-3.5 min-h-[40px] py-2 rounded-xl text-[#0284C7] border border-[#0284C7]/30 bg-white hover:bg-[#E0F2FE] font-semibold transition cursor-pointer relative z-20 pointer-events-auto select-none"
-              >
-                Panduan WiFi
-              </button>
+                  <div className="border-t border-slate-100 p-1.5 mt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        localStorage.removeItem('cs_user');
+                        localStorage.removeItem('cs_user_email');
+                        localStorage.removeItem('cs_user_token');
+                        localStorage.removeItem('cs_active_devices');
+                        localStorage.removeItem('cs_ai_personality');
+                        localStorage.removeItem('cs_onboarding_answers');
+                        localStorage.removeItem('cs_purchase_status');
+                        navigate('/login');
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl hover:bg-[#FEF2F2] flex items-center gap-2.5 text-xs text-[#DC2626] font-bold transition cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4 shrink-0" />
+                      <span>Keluar Akun</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Mobile Hamburger Button */}
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="lg:hidden inline-flex items-center justify-center min-h-[40px] min-w-[40px] p-2 rounded-xl border border-slate-300 bg-white text-[#0F172A] cursor-pointer relative z-20 pointer-events-auto select-none"
+              className="sm:hidden inline-flex items-center justify-center min-h-[40px] min-w-[40px] p-2 rounded-xl border border-slate-300 bg-white text-[#0F172A] cursor-pointer select-none"
               aria-label="Menu Navigasi"
             >
               {mobileMenuOpen ? (
@@ -1790,84 +2142,84 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* Mobile Dropdown Menu */}
-        <AnimatePresence>
-          {mobileMenuOpen && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="lg:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-2.5 shadow-lg"
-            >
-              {deviceId && !accessDenied && (
-                <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#F9FAFB] border border-slate-200 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        isDeviceOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A] animate-pulse'
-                      }`}
-                    />
-                    <span className="font-bold text-[#0F172A]">
-                      {isDeviceOffline ? 'Alat Offline' : 'Alat Online'}
-                    </span>
-                  </div>
-                  <span className="font-mono text-[11px] text-[#475569]">
-                    Sinkron: {new Date(lastUpdateTime).toLocaleTimeString('id-ID')}
-                  </span>
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-2">
-                <Link
-                  to="/select-device"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-[#F9FAFB] text-[#0F172A] font-semibold text-center"
-                >
-                  Ganti Alat
-                </Link>
-                <Link
-                  to={deviceId ? `/settings?deviceId=${encodeURIComponent(deviceId)}` : '/settings'}
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-[#F9FAFB] text-[#0F172A] font-semibold text-center"
-                >
-                  Pengaturan AI
-                </Link>
-                <Link
-                  to="/profile"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="text-xs px-3 py-2.5 rounded-xl border border-[#0284C7]/30 bg-[#E0F2FE] text-[#0284C7] font-bold text-center truncate"
-                >
-                  Profil ({userProfile?.username || 'Akun'})
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    setShowReactivationPopup(true);
-                  }}
-                  className="text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-[#F9FAFB] text-[#0F172A] font-semibold text-center cursor-pointer"
-                >
-                  Panduan WiFi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    localStorage.removeItem('cs_user');
-                    localStorage.removeItem('cs_user_email');
-                    localStorage.removeItem('cs_user_token');
-                    localStorage.removeItem('cs_active_devices');
-                    localStorage.removeItem('cs_ai_personality');
-                    localStorage.removeItem('cs_onboarding_answers');
-                    localStorage.removeItem('cs_purchase_status');
-                    navigate('/login');
-                  }}
-                  className="col-span-2 text-xs px-3 py-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] font-bold text-center cursor-pointer"
-                >
-                  Keluar Akun
-                </button>
+        {/* Mobile Dropdown Menu (Clean & Layman-Friendly) */}
+        {mobileMenuOpen && (
+          <div className="sm:hidden border-t border-slate-200 bg-white px-4 py-3 space-y-2 shadow-lg">
+            <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-[#0F172A] truncate">
+                  {userProfile?.username || 'Pengguna'}
+                </p>
+                <p className="text-[10px] text-[#64748B] truncate">
+                  {userProfile?.email || localStorage.getItem('cs_user_email') || ''}
+                </p>
               </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              {deviceId && !accessDenied && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleSimpleMode();
+                    setMobileMenuOpen(false);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#E0F2FE] text-[#0284C7] text-[11px] font-bold shrink-0 cursor-pointer"
+                >
+                  Mode: {isSimpleMode ? 'Sederhana' : 'Detail'}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <Link
+                to="/select-device"
+                onClick={() => setMobileMenuOpen(false)}
+                className="text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-[#F9FAFB] text-[#0F172A] font-semibold text-center"
+              >
+                Pilih / Tambah Alat
+              </Link>
+              <Link
+                to={deviceId ? `/settings?deviceId=${encodeURIComponent(deviceId)}` : '/settings'}
+                onClick={() => setMobileMenuOpen(false)}
+                className="text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-[#F9FAFB] text-[#0F172A] font-semibold text-center"
+              >
+                Atur Ruangan
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setShowWifiModal(true);
+                }}
+                className="text-xs px-3 py-2.5 rounded-xl border border-[#0284C7]/30 bg-[#F0F9FF] text-[#0284C7] font-bold text-center cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <Wifi className="w-3.5 h-3.5" />
+                <span>Reset WiFi</span>
+              </button>
+              <Link
+                to="/profile"
+                onClick={() => setMobileMenuOpen(false)}
+                className="text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-[#F9FAFB] text-[#0F172A] font-semibold text-center truncate"
+              >
+                Profil &amp; Kontak
+              </Link>
+              <button
+                type="button"
+                onClick={() => {
+                  localStorage.removeItem('cs_user');
+                  localStorage.removeItem('cs_user_email');
+                  localStorage.removeItem('cs_user_token');
+                  localStorage.removeItem('cs_active_devices');
+                  localStorage.removeItem('cs_ai_personality');
+                  localStorage.removeItem('cs_onboarding_answers');
+                  localStorage.removeItem('cs_purchase_status');
+                  navigate('/login');
+                }}
+                className="col-span-2 text-xs px-3 py-2.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] font-bold text-center cursor-pointer"
+              >
+                Keluar Akun
+              </button>
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* Main Content */}
@@ -2035,6 +2387,38 @@ export default function Dashboard() {
                 <span className="font-mono text-[11px] text-[#0284C7]">({deviceId})</span>
               </div>
 
+              {/* Dual Live Realtime Sensor Strip in Simple Mode */}
+              <div className="mt-4 grid grid-cols-2 gap-2.5 max-w-md mx-auto">
+                <div className="p-3 rounded-2xl bg-white/90 border border-slate-200 shadow-sm text-center">
+                  <div className="flex items-center justify-between text-[10px] font-bold mb-1">
+                    <span className="px-1.5 py-0.5 rounded bg-[#E0F2FE] text-[#0284C7] font-mono">MQ-135</span>
+                    <span className={isDeviceOffline ? 'text-slate-400' : 'text-[#16A34A]'}>
+                      {isDeviceOffline ? 'Offline' : '● LIVE'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-[#475569] leading-tight">Kualitas Udara</div>
+                  <div className="text-2xl font-black font-mono text-[#0F172A] mt-0.5">
+                    {carbonLevel !== null ? carbonLevel : '--'}{' '}
+                    <span className="text-[10px] font-semibold text-[#64748B]">PPM</span>
+                  </div>
+                </div>
+                <div className="p-3 rounded-2xl bg-white/90 border border-slate-200 shadow-sm text-center">
+                  <div className="flex items-center justify-between text-[10px] font-bold mb-1">
+                    <span className="px-1.5 py-0.5 rounded bg-[#FFF7ED] text-[#EA580C] font-mono">MQ-4</span>
+                    <span className={isDeviceOffline ? 'text-slate-400' : 'text-[#16A34A]'}>
+                      {isDeviceOffline ? 'Offline' : '● LIVE'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-[#475569] leading-tight">
+                    Kandungan Gas LPG
+                  </div>
+                  <div className="text-2xl font-black font-mono text-[#0F172A] mt-0.5">
+                    {lpgLevel !== null ? lpgLevel : '--'}{' '}
+                    <span className="text-[10px] font-semibold text-[#64748B]">PPM</span>
+                  </div>
+                </div>
+              </div>
+
               {/* Action Button if Offline or Danger */}
               {isDeviceOffline && (
                 <div className="mt-5">
@@ -2175,13 +2559,47 @@ export default function Dashboard() {
                         <Wind className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <h2
-                          className="text-base sm:text-lg font-bold text-[#0F172A] tracking-wider uppercase truncate"
-                          style={{ fontFamily: 'var(--font-display)' }}
-                        >
-                          Kondisi Kualitas Udara
-                        </h2>
-                        <p className="text-xs text-[#475569] truncate">Lokasi: {roomName}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2
+                            className="text-base sm:text-lg font-bold text-[#0F172A] tracking-wider uppercase truncate"
+                            style={{ fontFamily: 'var(--font-display)' }}
+                          >
+                            Kondisi Kualitas Udara
+                          </h2>
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              isDeviceOffline
+                                ? 'bg-slate-100 text-slate-500 border-slate-200'
+                                : 'bg-[#F0FDF4] text-[#15803D] border-[#86EFAC]'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isDeviceOffline
+                                  ? 'bg-slate-400'
+                                  : 'bg-[#16A34A] animate-pulse'
+                              }`}
+                            />
+                            {isDeviceOffline
+                              ? 'OFFLINE'
+                              : realtimeConnected
+                              ? 'LIVE REALTIME'
+                              : 'MENYAMBUNG...'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[#475569] truncate flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
+                          <span>Lokasi: {roomName}</span>
+                          {!isDeviceOffline && realtimeConnected && (
+                            <span className="text-[11px] font-mono text-[#0284C7] font-semibold">
+                              • Update{' '}
+                              {new Date(lastUpdateTime).toLocaleTimeString('id-ID', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit'
+                              })}
+                            </span>
+                          )}
+                        </p>
                       </div>
                     </div>
 
@@ -2206,117 +2624,205 @@ export default function Dashboard() {
                     </div>
                   </div>
 
-                  {/* Metric Display & Auxiliary Parameters (Replaced Temp/Humidity with Status Online & Batas Bahaya) */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-8 items-center mb-5 sm:mb-6">
-                    {/* Big PPM Counter with Range Bar */}
-                    <div className="flex flex-col items-center justify-center p-4 sm:p-6 rounded-2xl sm:rounded-3xl bg-[#F9FAFB] border border-slate-200 text-center relative">
-                      <span className="text-[11px] sm:text-xs uppercase font-bold tracking-widest text-[#475569] mb-1">
-                        Konsentrasi Gas Terkini
-                      </span>
-                      <div
-                        className="text-6xl sm:text-7xl tracking-wider my-2 font-bold leading-none"
-                        style={{
-                          fontFamily: 'var(--font-display)',
-                          color: isDeviceOffline
-                            ? '#94A3B8'
-                            : isAlert
-                            ? '#DC2626'
-                            : isWarning
-                            ? '#EA580C'
-                            : '#16A34A'
-                        }}
-                      >
-                        {carbonLevel !== null ? carbonLevel : 0}
-                      </div>
-                      <span className="text-[11px] sm:text-xs font-mono text-[#475569] uppercase tracking-wider">
-                        PPM (Kadar Gas di Udara)
-                      </span>
-
-                      {/* Safety Range Indicator Bar */}
-                      <div className="w-full mt-4 sm:mt-5">
-                        <div className="flex justify-between text-[9px] sm:text-[10px] text-[#475569] mb-1 font-mono font-semibold gap-1">
-                          <span>0</span>
-                          <span className="text-[#16A34A]">Aman (&lt;700)</span>
-                          <span className="text-[#EA580C]">Waspada (700)</span>
-                          <span className="text-[#DC2626]">Bahaya (&gt;1200)</span>
-                        </div>
-                        <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden flex">
-                          <div className="h-full bg-[#16A34A] w-[40%]" />
-                          <div className="h-full bg-[#EA580C] w-[25%]" />
-                          <div className="h-full bg-[#DC2626] w-[35%]" />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 2x2 Parameter Cards (Status Koneksi, Batas Waspada, Status Keamanan, Batas Bahaya) */}
-                    <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-                      <div className="p-3 sm:p-4 rounded-2xl bg-[#F9FAFB] border border-slate-200">
-                        <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] sm:text-xs mb-1">
-                          <span className="truncate">Status Alat</span>
-                          <span
-                            className={`text-[10px] sm:text-[11px] font-bold shrink-0 ${
-                              isDeviceOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                            }`}
-                          >
-                            KONEKSI
+                  {/* Dual Real-Time Sensor Readouts: MQ-135 (Kualitas Udara) & MQ-4 (Kandungan Gas LPG pada Ruangan) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-5 mb-4 sm:mb-5">
+                    {/* Sensor 1: MQ-135 — Kualitas Udara */}
+                    {(() => {
+                      const mq135Val = carbonLevel !== null ? carbonLevel : 0;
+                      const mq135Danger = !isDeviceOffline && mq135Val > 1200;
+                      const mq135Warn = !isDeviceOffline && mq135Val >= 700 && mq135Val <= 1200;
+                      const mq135Color = isDeviceOffline
+                        ? '#94A3B8'
+                        : mq135Danger
+                        ? '#DC2626'
+                        : mq135Warn
+                        ? '#EA580C'
+                        : '#16A34A';
+                      return (
+                        <div className="flex flex-col items-center justify-between p-4 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#F9FAFB] border border-slate-200 text-center relative">
+                          <div className="w-full flex items-center justify-between gap-2 mb-2">
+                            <span className="px-2 py-0.5 rounded-md bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/25 text-[10px] font-mono font-extrabold">
+                              MQ-135
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                                isDeviceOffline ? 'text-slate-400' : 'text-[#16A34A]'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  isDeviceOffline ? 'bg-slate-400' : 'bg-[#16A34A] animate-pulse'
+                                }`}
+                              />
+                              {isDeviceOffline ? 'Offline' : 'Realtime'}
+                            </span>
+                          </div>
+                          <span className="text-xs sm:text-sm font-extrabold text-[#0F172A] tracking-wide">
+                            Kualitas Udara
                           </span>
+                          <motion.div
+                            key={`mq135-${livePulseTick}-${mq135Val}`}
+                            initial={{ scale: 1.04 }}
+                            animate={{ scale: 1 }}
+                            transition={{ duration: 0.2 }}
+                            className="text-5xl sm:text-6xl tracking-wider my-2 font-bold leading-none"
+                            style={{ fontFamily: 'var(--font-display)', color: mq135Color }}
+                          >
+                            {carbonLevel !== null ? mq135Val : '--'}
+                          </motion.div>
+                          <span className="text-[11px] font-mono text-[#475569] uppercase tracking-wider">
+                            PPM • {isDeviceOffline ? 'Mati' : carbonLevel === null ? 'Menunggu Data' : mq135Danger ? 'Bahaya' : mq135Warn ? 'Waspada' : 'Aman'}
+                          </span>
+                          <div className="w-full mt-3.5">
+                            <div className="flex justify-between text-[9px] text-[#475569] mb-1 font-mono font-semibold">
+                              <span className="text-[#16A34A]">&lt;700</span>
+                              <span className="text-[#EA580C]">700–1200</span>
+                              <span className="text-[#DC2626]">&gt;1200</span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
+                              <div className="h-full bg-[#16A34A] w-[40%]" />
+                              <div className="h-full bg-[#EA580C] w-[25%]" />
+                              <div className="h-full bg-[#DC2626] w-[35%]" />
+                            </div>
+                          </div>
                         </div>
-                        <div
-                          className={`text-xl sm:text-2xl font-bold font-mono ${
+                      );
+                    })()}
+
+                    {/* Sensor 2: MQ-4 — Kandungan Gas LPG pada Ruangan */}
+                    {(() => {
+                      const mq4Val = lpgLevel !== null ? lpgLevel : 0;
+                      const mq4Danger = !isDeviceOffline && mq4Val > 1200;
+                      const mq4Warn = !isDeviceOffline && mq4Val >= 700 && mq4Val <= 1200;
+                      const mq4Color = isDeviceOffline
+                        ? '#94A3B8'
+                        : mq4Danger
+                        ? '#DC2626'
+                        : mq4Warn
+                        ? '#EA580C'
+                        : '#16A34A';
+                      return (
+                        <div className="flex flex-col items-center justify-between p-4 sm:p-5 rounded-2xl sm:rounded-3xl bg-[#F9FAFB] border border-slate-200 text-center relative">
+                          <div className="w-full flex items-center justify-between gap-2 mb-2">
+                            <span className="px-2 py-0.5 rounded-md bg-[#FFF7ED] text-[#EA580C] border border-[#FDBA74] text-[10px] font-mono font-extrabold">
+                              MQ-4
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold ${
+                                isDeviceOffline ? 'text-slate-400' : 'text-[#16A34A]'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  isDeviceOffline ? 'bg-slate-400' : 'bg-[#16A34A] animate-pulse'
+                                }`}
+                              />
+                              {isDeviceOffline ? 'Offline' : 'Realtime'}
+                            </span>
+                          </div>
+                          <span className="text-xs sm:text-sm font-extrabold text-[#0F172A] tracking-wide">
+                            Kandungan Gas LPG pada Ruangan
+                          </span>
+                          <motion.div
+                            key={`mq4-${livePulseTick}-${mq4Val}`}
+                            initial={{ scale: 1.04 }}
+                            animate={{ scale: 1 }}
+                            transition={{ duration: 0.2 }}
+                            className="text-5xl sm:text-6xl tracking-wider my-2 font-bold leading-none"
+                            style={{ fontFamily: 'var(--font-display)', color: mq4Color }}
+                          >
+                            {lpgLevel !== null ? mq4Val : '--'}
+                          </motion.div>
+                          <span className="text-[11px] font-mono text-[#475569] uppercase tracking-wider">
+                            PPM • {isDeviceOffline ? 'Mati' : lpgLevel === null ? 'Menunggu Data' : mq4Danger ? 'Bahaya LPG' : mq4Warn ? 'Waspada LPG' : 'Aman'}
+                          </span>
+                          <div className="w-full mt-3.5">
+                            <div className="flex justify-between text-[9px] text-[#475569] mb-1 font-mono font-semibold">
+                              <span className="text-[#16A34A]">&lt;700</span>
+                              <span className="text-[#EA580C]">700–1200</span>
+                              <span className="text-[#DC2626]">&gt;1200</span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden flex">
+                              <div className="h-full bg-[#16A34A] w-[40%]" />
+                              <div className="h-full bg-[#EA580C] w-[25%]" />
+                              <div className="h-full bg-[#DC2626] w-[35%]" />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* 4-Column Compact Parameter Row (Status Alat, Status Udara, Batas Waspada, Batas Bahaya) */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 mb-5">
+                    <div className="p-3 sm:p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200">
+                      <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] mb-1">
+                        <span className="truncate">Status Alat</span>
+                        <span
+                          className={`text-[10px] font-bold shrink-0 ${
                             isDeviceOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
                           }`}
                         >
-                          {isDeviceOffline ? 'Offline' : 'Online'}
-                        </div>
-                        <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">
-                          {isDeviceOffline ? 'Terputus dari WiFi' : 'Terhubung aktif'}
+                          KONEKSI
                         </span>
                       </div>
-
-                      <div className="p-3 sm:p-4 rounded-2xl bg-[#F9FAFB] border border-slate-200">
-                        <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] sm:text-xs mb-1">
-                          <span className="truncate">Batas Waspada</span>
-                          <span className="text-[#EA580C] text-[10px] sm:text-[11px] font-bold shrink-0">WARN</span>
-                        </div>
-                        <div className="text-xl sm:text-2xl font-bold text-[#0F172A] font-mono">700</div>
-                        <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">PPM (Buka ventilasi)</span>
+                      <div
+                        className={`text-lg sm:text-xl font-bold font-mono ${
+                          isDeviceOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                        }`}
+                      >
+                        {isDeviceOffline ? 'Offline' : 'Online'}
                       </div>
+                      <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">
+                        {isDeviceOffline ? 'Terputus dari WiFi' : 'Terhubung aktif'}
+                      </span>
+                    </div>
 
-                      <div className="p-3 sm:p-4 rounded-2xl bg-[#F9FAFB] border border-slate-200">
-                        <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] sm:text-xs mb-1">
-                          <span className="truncate">Status Udara</span>
-                          <span className="text-[#0284C7] text-[10px] sm:text-[11px] font-bold shrink-0">LEVEL</span>
-                        </div>
-                        <div
-                          className={`text-xl sm:text-2xl font-bold font-mono ${
-                            isDeviceOffline
-                              ? 'text-[#475569]'
-                              : isAlert
-                              ? 'text-[#DC2626]'
-                              : isWarning
-                              ? 'text-[#EA580C]'
-                              : 'text-[#16A34A]'
-                          }`}
-                        >
-                          {isDeviceOffline
-                            ? 'Mati'
+                    <div className="p-3 sm:p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200">
+                      <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] mb-1">
+                        <span className="truncate">Status Udara</span>
+                        <span className="text-[#0284C7] text-[10px] font-bold shrink-0">LEVEL</span>
+                      </div>
+                      <div
+                        className={`text-lg sm:text-xl font-bold font-mono ${
+                          isDeviceOffline
+                            ? 'text-[#475569]'
                             : isAlert
-                            ? 'Bahaya'
+                            ? 'text-[#DC2626]'
                             : isWarning
-                            ? 'Waspada'
-                            : 'Aman'}
-                        </div>
-                        <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">Indikasi sensor MQ</span>
+                            ? 'text-[#EA580C]'
+                            : 'text-[#16A34A]'
+                        }`}
+                      >
+                        {isDeviceOffline
+                          ? 'Mati'
+                          : isAlert
+                          ? 'Bahaya'
+                          : isWarning
+                          ? 'Waspada'
+                          : 'Aman'}
                       </div>
+                      <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">
+                        Sensor MQ-135 &amp; MQ-4
+                      </span>
+                    </div>
 
-                      <div className="p-3 sm:p-4 rounded-2xl bg-[#F9FAFB] border border-slate-200">
-                        <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] sm:text-xs mb-1">
-                          <span className="truncate">Batas Bahaya</span>
-                          <span className="text-[#DC2626] text-[10px] sm:text-[11px] font-bold shrink-0">LIMIT</span>
-                        </div>
-                        <div className="text-xl sm:text-2xl font-bold text-[#0F172A] font-mono">1200</div>
-                        <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">PPM (Batas evakuasi)</span>
+                    <div className="p-3 sm:p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200">
+                      <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] mb-1">
+                        <span className="truncate">Batas Waspada</span>
+                        <span className="text-[#EA580C] text-[10px] font-bold shrink-0">WARN</span>
                       </div>
+                      <div className="text-lg sm:text-xl font-bold text-[#0F172A] font-mono">700</div>
+                      <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">PPM (Buka ventilasi)</span>
+                    </div>
+
+                    <div className="p-3 sm:p-3.5 rounded-2xl bg-[#F9FAFB] border border-slate-200">
+                      <div className="flex items-center justify-between gap-1 text-[#475569] text-[11px] mb-1">
+                        <span className="truncate">Batas Bahaya</span>
+                        <span className="text-[#DC2626] text-[10px] font-bold shrink-0">LIMIT</span>
+                      </div>
+                      <div className="text-lg sm:text-xl font-bold text-[#0F172A] font-mono">1200</div>
+                      <span className="text-[10px] text-[#475569] block leading-tight mt-0.5">PPM (Batas evakuasi)</span>
                     </div>
                   </div>
                 </div>
@@ -2337,7 +2843,15 @@ export default function Dashboard() {
                   </div>
 
                   {isDeviceOffline && (
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowWifiModal(true)}
+                        className="px-3 py-1.5 rounded-lg bg-[#0284C7] text-white hover:bg-[#0369A1] font-bold transition cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Wifi className="w-3.5 h-3.5" />
+                        <span>Reset &amp; Setup WiFi</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setShowReactivationPopup(true)}
@@ -2496,9 +3010,24 @@ export default function Dashboard() {
                       >
                         Grafik Tren Konsentrasi Gas Historis
                       </h3>
-                      <p className="text-xs text-[#475569]">
-                        Analisis fluktuasi PPM terhadap waktu
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <p className="text-xs text-[#475569]">
+                          Analisis fluktuasi PPM terhadap waktu
+                        </p>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            !isDeviceOffline && isAlert
+                              ? 'bg-[#FEE2E2] border-[#FCA5A5] text-[#DC2626] animate-pulse'
+                              : 'bg-[#F0F9FF] border-[#BAE6FD] text-[#0284C7]'
+                          }`}
+                          title="Telemetri Firebase masuk secara real-time tanpa ditahan; tampilan grafik & catatan dibatasi 30 menit saat normal dan 5 detik saat bahaya (>1200 PPM)"
+                        >
+                          <ClockIcon className="w-3 h-3" />
+                          {!isDeviceOffline && isAlert
+                            ? 'Tampil Bahaya: 5 dtk/data'
+                            : 'Tampil Normal: 30 mnt/data'}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -2572,31 +3101,234 @@ export default function Dashboard() {
                     </div>
                   </div>
 
-                  {/* Optional Date or Custom Range Sub-bar */}
-                  {filterOption === 'today' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-4 px-2.5 sm:px-3 py-2 rounded-xl bg-[#F9FAFB] border border-slate-200 text-xs">
-                      <button
-                        type="button"
-                        onClick={handlePrevDay}
-                        className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-[#0F172A] rounded-lg font-bold border border-slate-200 cursor-pointer shrink-0"
-                      >
-                        &larr; <span className="hidden sm:inline">Kemarin</span>
-                      </button>
-                      <input
-                        type="date"
-                        value={selectedDate}
-                        onChange={(e) => setSelectedDate(e.target.value)}
-                        className="flex-1 min-w-[130px] max-w-[180px] bg-white border border-slate-300 px-2.5 py-1.5 rounded-lg text-xs font-bold text-[#0F172A] text-center cursor-pointer"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleNextDay}
-                        className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-[#0F172A] rounded-lg font-bold border border-slate-200 cursor-pointer shrink-0"
-                      >
-                        <span className="hidden sm:inline">Besok</span> &rarr;
-                      </button>
-                    </div>
-                  )}
+                  {/* Optional Color-Coded Calendar DatePicker or Custom Range Sub-bar */}
+                  {filterOption === 'today' && (() => {
+                    const monthNames = [
+                      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+                      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+                    ];
+                    const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+                    const selectedSummary = dateHistorySummary[selectedDate];
+                    const selParts = selectedDate.split('-');
+                    const selLabel =
+                      selParts.length === 3
+                        ? `${Number(selParts[2])} ${monthNames[Number(selParts[1]) - 1]?.slice(0, 3) || ''} ${selParts[0]}`
+                        : selectedDate;
+
+                    const firstDayOfMonth = new Date(calendarMonth.year, calendarMonth.month, 1).getDay();
+                    const daysInMonth = new Date(calendarMonth.year, calendarMonth.month + 1, 0).getDate();
+
+                    const goPrevMonth = () => {
+                      setCalendarMonth(prev =>
+                        prev.month === 0
+                          ? { year: prev.year - 1, month: 11 }
+                          : { year: prev.year, month: prev.month - 1 }
+                      );
+                    };
+                    const goNextMonth = () => {
+                      setCalendarMonth(prev =>
+                        prev.month === 11
+                          ? { year: prev.year + 1, month: 0 }
+                          : { year: prev.year, month: prev.month + 1 }
+                      );
+                    };
+                    const selectToday = () => {
+                      const d = new Date();
+                      const todayKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+                      setSelectedDate(todayKey);
+                      setIsCalendarOpen(false);
+                    };
+
+                    return (
+                      <div className="mb-4 px-2.5 sm:px-3 py-2 rounded-xl bg-[#F9FAFB] border border-slate-200 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={handlePrevDay}
+                            className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-[#0F172A] rounded-lg font-bold border border-slate-200 cursor-pointer shrink-0"
+                          >
+                            &larr; <span className="hidden sm:inline">Kemarin</span>
+                          </button>
+
+                          {/* Color-Coded Calendar Trigger & Popover */}
+                          <div className="relative flex-1 min-w-[160px] max-w-[240px]" ref={calendarPopoverRef}>
+                            <button
+                              type="button"
+                              onClick={() => setIsCalendarOpen(prev => !prev)}
+                              className="w-full px-3 py-1.5 bg-white hover:bg-[#F0F9FF] border border-slate-300 hover:border-[#0284C7] rounded-lg text-xs font-bold text-[#0F172A] flex items-center justify-between gap-2 cursor-pointer transition"
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <Calendar className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />
+                                <span className="truncate">{selLabel}</span>
+                              </span>
+                              <span className="flex items-center gap-1.5 shrink-0">
+                                <span
+                                  className={`w-2.5 h-2.5 rounded-full ${
+                                    selectedSummary?.status === 'danger'
+                                      ? 'bg-[#DC2626]'
+                                      : selectedSummary?.status === 'safe'
+                                      ? 'bg-[#16A34A]'
+                                      : 'bg-slate-300'
+                                  }`}
+                                  title={
+                                    selectedSummary?.status === 'danger'
+                                      ? `Ada kondisi bahaya (${selectedSummary.count} data)`
+                                      : selectedSummary?.status === 'safe'
+                                      ? `Data aman (${selectedSummary.count} data)`
+                                      : 'Tidak ada data / alat mati'
+                                  }
+                                />
+                                <ChevronDown className="w-3.5 h-3.5 text-[#475569]" />
+                              </span>
+                            </button>
+
+                            <AnimatePresence>
+                              {isCalendarOpen && (
+                                <motion.div
+                                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                                  transition={{ duration: 0.15 }}
+                                  className="absolute left-1/2 -translate-x-1/2 mt-2 w-[290px] sm:w-[310px] bg-white border border-slate-200 rounded-2xl shadow-2xl p-3.5 z-[60]"
+                                >
+                                  {/* Month Navigation */}
+                                  <div className="flex items-center justify-between mb-3">
+                                    <button
+                                      type="button"
+                                      onClick={goPrevMonth}
+                                      className="p-1.5 rounded-lg hover:bg-slate-100 text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                                      aria-label="Bulan sebelumnya"
+                                    >
+                                      <ChevronLeft className="w-4 h-4" />
+                                    </button>
+                                    <span className="text-xs font-extrabold text-[#0F172A]">
+                                      {monthNames[calendarMonth.month]} {calendarMonth.year}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={goNextMonth}
+                                      className="p-1.5 rounded-lg hover:bg-slate-100 text-[#475569] hover:text-[#0F172A] cursor-pointer"
+                                      aria-label="Bulan berikutnya"
+                                    >
+                                      <ChevronRight className="w-4 h-4" />
+                                    </button>
+                                  </div>
+
+                                  {/* Weekday Headers */}
+                                  <div className="grid grid-cols-7 gap-1 mb-1.5 text-center">
+                                    {dayNames.map(dn => (
+                                      <span key={dn} className="text-[10px] font-bold text-slate-400">
+                                        {dn}
+                                      </span>
+                                    ))}
+                                  </div>
+
+                                  {/* Day Grid */}
+                                  <div className="grid grid-cols-7 gap-1">
+                                    {Array.from({ length: firstDayOfMonth }).map((_, idx) => (
+                                      <span key={`empty-${idx}`} className="h-8" />
+                                    ))}
+                                    {Array.from({ length: daysInMonth }, (_, idx) => {
+                                      const dayNum = idx + 1;
+                                      const dateKey = `${calendarMonth.year}-${String(calendarMonth.month + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                                      const info = dateHistorySummary[dateKey];
+                                      const isSelected = selectedDate === dateKey;
+
+                                      let cellStyle =
+                                        'text-slate-400 bg-transparent hover:bg-slate-100 border border-transparent';
+                                      if (info?.status === 'danger') {
+                                        cellStyle =
+                                          'bg-[#FEE2E2] text-[#DC2626] border border-[#FCA5A5] font-extrabold hover:bg-[#FECACA]';
+                                      } else if (info?.status === 'safe') {
+                                        cellStyle =
+                                          'bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC] font-extrabold hover:bg-[#BBF7D0]';
+                                      }
+
+                                      return (
+                                        <button
+                                          key={dateKey}
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedDate(dateKey);
+                                            setIsCalendarOpen(false);
+                                          }}
+                                          title={
+                                            info?.status === 'danger'
+                                              ? `${dateKey}: Bahaya terdeteksi (maks ${info.maxPpm} PPM, ${info.count} data)`
+                                              : info?.status === 'safe'
+                                              ? `${dateKey}: Aman (maks ${info.maxPpm} PPM, ${info.count} data)`
+                                              : `${dateKey}: Tidak ada data (alat mati/offline)`
+                                          }
+                                          className={`h-8 rounded-lg text-[11px] flex flex-col items-center justify-center relative transition cursor-pointer ${cellStyle} ${
+                                            isSelected ? 'ring-2 ring-[#0284C7] ring-offset-1' : ''
+                                          }`}
+                                        >
+                                          <span className="leading-none">{dayNum}</span>
+                                          {info && (
+                                            <span
+                                              className={`w-1 h-1 rounded-full mt-0.5 ${
+                                                info.status === 'danger' ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
+                                              }`}
+                                            />
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* Calendar Legend & Today Shortcut */}
+                                  <div className="mt-3 pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                                    <div className="flex items-center gap-2.5 flex-wrap">
+                                      <span className="inline-flex items-center gap-1 font-bold text-[#15803D]">
+                                        <span className="w-2.5 h-2.5 rounded bg-[#DCFCE7] border border-[#86EFAC]" />
+                                        Aman
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 font-bold text-[#DC2626]">
+                                        <span className="w-2.5 h-2.5 rounded bg-[#FEE2E2] border border-[#FCA5A5]" />
+                                        Bahaya
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 font-semibold text-slate-400">
+                                        <span className="w-2.5 h-2.5 rounded bg-slate-100 border border-slate-300" />
+                                        Mati
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={selectToday}
+                                      className="text-[10px] font-extrabold text-[#0284C7] hover:underline cursor-pointer"
+                                    >
+                                      Hari Ini
+                                    </button>
+                                  </div>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={handleNextDay}
+                            className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-[#0F172A] rounded-lg font-bold border border-slate-200 cursor-pointer shrink-0"
+                          >
+                            <span className="hidden sm:inline">Besok</span> &rarr;
+                          </button>
+                        </div>
+
+                        {/* Compact Legend Strip under Date Bar */}
+                        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[10px] text-[#475569] pt-1 border-t border-slate-200/70">
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#15803D]">
+                            <span className="w-2 h-2 rounded-full bg-[#16A34A]" /> Tanggal Hijau: Data Aman
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-semibold text-[#DC2626]">
+                            <span className="w-2 h-2 rounded-full bg-[#DC2626]" /> Tanggal Merah: Ada Bahaya (&gt;1200 PPM)
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <span className="w-2 h-2 rounded-full bg-slate-300" /> Polos: Alat Mati / Tanpa Data
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {filterOption === 'custom' && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4 p-3 rounded-xl bg-[#F9FAFB] border border-slate-200 text-xs">
@@ -2733,7 +3465,10 @@ export default function Dashboard() {
                     </button>
                   </div>
                   <p className="text-xs text-[#475569]">
-                    Riwayat pencatatan kadar udara untuk keamanan ruangan ({roomName})
+                    Riwayat pencatatan kadar udara untuk keamanan ruangan ({roomName}) &bull;{' '}
+                    <span className="font-semibold text-[#0284C7]">
+                      Aman: tiap 30 menit &bull; Bahaya: tiap 5 detik
+                    </span>
                   </p>
                 </div>
 
@@ -3469,7 +4204,7 @@ export default function Dashboard() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-[#F0F9FF]/98 backdrop-blur-md z-[1000] p-4 sm:p-6 md:p-10 flex flex-col justify-between"
+            className="fixed inset-0 bg-[#F0F9FF] z-[1000] p-4 sm:p-6 md:p-10 flex flex-col justify-between"
           >
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 mb-4 sm:mb-6">
               <div className="min-w-0">
@@ -3560,7 +4295,7 @@ export default function Dashboard() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-slate-900/75 backdrop-blur-md pointer-events-auto"
+              className="fixed inset-0 bg-slate-900/65 pointer-events-auto"
             />
 
             {/* Modal Box */}
@@ -3922,108 +4657,126 @@ export default function Dashboard() {
         )}
       </AnimatePresence>
 
-      {/* Reactivation Guide Modal Popup */}
-      <AnimatePresence>
-        {showReactivationPopup && (
-          <div className="fixed inset-0 z-[2000] flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setShowReactivationPopup(false)}
-              className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm pointer-events-auto"
-            />
+      {/* Reactivation Guide Modal Popup (Lightweight, zero backdrop-blur lag, full-area close button) */}
+      {showReactivationPopup && (
+        <div
+          className="fixed inset-0 z-[2000] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Panduan Menyambungkan Alat ke WiFi"
+        >
+          {/* Solid semi-transparent backdrop — avoids heavy full-screen GPU Gaussian blur framing */}
+          <div
+            onClick={() => setShowReactivationPopup(false)}
+            className="absolute inset-0 bg-slate-900/55 pointer-events-auto"
+          />
 
-            <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: 20 }}
-              transition={{ duration: 0.25 }}
-              className="w-full max-w-md bg-white border border-slate-200 rounded-2xl sm:rounded-3xl p-5 sm:p-7 relative overflow-hidden shadow-2xl flex flex-col justify-between"
-            >
-              <button
-                type="button"
-                onClick={() => setShowReactivationPopup(false)}
-                className="absolute top-5 right-5 p-2 rounded-xl hover:bg-slate-100 text-[#475569] hover:text-[#0F172A] transition-colors cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="relative z-10 space-y-5 text-left">
-                <div className="flex items-center gap-3 border-b border-slate-200 pb-4">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-slate-200 rounded-2xl sm:rounded-3xl p-5 sm:p-6 relative z-10 shadow-xl flex flex-col justify-between"
+          >
+            <div className="space-y-5 text-left">
+              {/* Header with dedicated full-hitbox close button inside flex row (never blocked by z-index) */}
+              <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
+                <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 bg-[#E0F2FE] border border-[#0284C7]/30 rounded-xl flex items-center justify-center shrink-0 text-[#0284C7]">
                     <Wifi className="w-5 h-5" />
                   </div>
-                  <div>
-                    <h3 className="text-base font-extrabold text-[#0F172A]">
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-snug">
                       Panduan Menyambungkan Alat ke WiFi
                     </h3>
-                    <p className="text-[10px] font-mono text-[#0284C7] uppercase tracking-wider font-bold">
+                    <p className="text-[10px] font-mono text-[#0284C7] uppercase tracking-wider font-bold mt-0.5">
                       Langkah Mudah Aktivasi Perangkat
                     </p>
                   </div>
                 </div>
 
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={activationStep}
-                    initial={{ opacity: 0, x: 15 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -15 }}
-                    transition={{ duration: 0.25 }}
-                    className="space-y-3 min-h-[140px] flex flex-col justify-between"
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="p-3 rounded-2xl border border-[#BAE6FD] bg-[#F0F9FF]">
-                        {activationSteps[activationStep].icon}
-                      </div>
-                      <div>
-                        <h4 className="text-sm font-extrabold text-[#0F172A]">
-                          {activationSteps[activationStep].title}
-                        </h4>
-                        <span className="text-[11px] font-mono text-[#475569]">
-                          Langkah {activationStep + 1} dari {activationSteps.length}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="text-xs text-[#475569] leading-relaxed">
-                      {activationSteps[activationStep].desc}
-                    </p>
-                  </motion.div>
-                </AnimatePresence>
+                <button
+                  type="button"
+                  onClick={() => setShowReactivationPopup(false)}
+                  aria-label="Tutup panduan WiFi"
+                  title="Tutup"
+                  className="w-10 h-10 -mr-1 -mt-1 rounded-xl flex items-center justify-center bg-slate-50 hover:bg-slate-200/80 active:bg-slate-200 text-[#475569] hover:text-[#0F172A] transition-colors cursor-pointer shrink-0 select-none"
+                >
+                  <X className="w-5 h-5 pointer-events-none" />
+                </button>
+              </div>
 
-                <div className="flex items-center justify-between pt-4 border-t border-slate-200">
+              {/* Lightweight Step Content (no nested AnimatePresence layout thrashing) */}
+              <div className="space-y-3 min-h-[132px] flex flex-col justify-between">
+                <div className="flex items-center gap-3.5">
+                  <div className="p-3 rounded-2xl border border-[#BAE6FD] bg-[#F0F9FF] shrink-0">
+                    {activationSteps[activationStep].icon}
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-extrabold text-[#0F172A]">
+                      {activationSteps[activationStep].title}
+                    </h4>
+                    <span className="text-[11px] font-mono text-[#475569]">
+                      Langkah {activationStep + 1} dari {activationSteps.length}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-xs text-[#475569] leading-relaxed">
+                  {activationSteps[activationStep].desc}
+                </p>
+              </div>
+
+              {/* Step Progress Dots */}
+              <div className="flex items-center justify-center gap-1.5">
+                {activationSteps.map((_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setActivationStep(idx)}
+                    aria-label={`Langkah ${idx + 1}`}
+                    className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                      idx === activationStep ? 'w-6 bg-[#0284C7]' : 'w-1.5 bg-slate-300 hover:bg-slate-400'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between pt-4 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setActivationStep(prev => Math.max(0, prev - 1))}
+                  disabled={activationStep === 0}
+                  className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-[#475569] hover:text-[#0F172A] disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                >
+                  Sebelumnya
+                </button>
+                {activationStep < activationSteps.length - 1 ? (
                   <button
                     type="button"
-                    onClick={() => setActivationStep(prev => Math.max(0, prev - 1))}
-                    disabled={activationStep === 0}
-                    className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-[#475569] hover:text-[#0F172A] disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
+                    onClick={() => setActivationStep(prev => prev + 1)}
+                    className="px-5 py-2 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold rounded-xl text-xs transition-colors cursor-pointer"
                   >
-                    Sebelumnya
+                    Lanjut
                   </button>
-                  {activationStep < activationSteps.length - 1 ? (
-                    <button
-                      type="button"
-                      onClick={() => setActivationStep(prev => prev + 1)}
-                      className="px-5 py-2 bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold rounded-xl text-xs transition-all cursor-pointer"
-                    >
-                      Lanjut
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setShowReactivationPopup(false)}
-                      className="px-5 py-2 bg-[#16A34A] hover:bg-green-700 text-white font-extrabold rounded-xl text-xs transition-all cursor-pointer"
-                    >
-                      Saya Mengerti
-                    </button>
-                  )}
-                </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowReactivationPopup(false)}
+                    className="px-5 py-2 bg-[#16A34A] hover:bg-green-700 text-white font-extrabold rounded-xl text-xs transition-colors cursor-pointer"
+                  >
+                    Saya Mengerti
+                  </button>
+                )}
               </div>
-            </motion.div>
+            </div>
           </div>
-        )}
-      </AnimatePresence>
+        </div>
+      )}
+
+      {/* Hybrid WiFi Config Modal (Online via Firebase RTDB + Offline WiFiManager Portal) */}
+      <WifiConfigModal
+        isOpen={showWifiModal}
+        onClose={() => setShowWifiModal(false)}
+        deviceId={deviceId}
+        isDeviceOffline={isDeviceOffline}
+      />
 
       <footer className="py-5 text-center text-xs text-[#475569] border-t border-slate-200 bg-white">
         CarbonSense — Sistem Pemantauan Keamanan Udara &amp; Gas Real-time

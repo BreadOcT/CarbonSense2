@@ -11,120 +11,306 @@ const TEMPLATE_SOURCE_CODE = `#include <WiFi.h>
 #include <Firebase_ESP_Client.h>
 #include <WiFiManager.h>
 
-// Helper library wajib dari Firebase
 #include "addons/TokenHelper.h"
 #include "addons/RTDBHelper.h"
 
 #define API_KEY "AIzaSyD421U8mdS4GT-E4ETxBkfz4A3VLgRtlFM"
 #define DATABASE_URL "https://carbonsense-iot-default-rtdb.asia-southeast1.firebasedatabase.app"
 
+const char* DEVICE_ID   = "{{DEVICE_NAME}}";
+const char* USER_EMAIL  = "{{USER_EMAIL}}";
+const char* AP_NAME     = "Setup_CarbonSense";
+const char* AP_PASSWORD = "carbonsense123";
+
 FirebaseData fbdo;
 FirebaseAuth auth;
 FirebaseConfig config;
+WiFiManager wm;
 
-const int sensorPin = 34; // Pin Analog MQ135
-const int buttonPin = 0;  // Pin untuk tombol BOOT bawaan ESP32
+const int mq135Pin   = 34;
+const int mq4Pin     = 35;
+const int buzzerPin  = 32;
+const int buttonPin  = 0;
+const int buzzerFreq = 2000;
 
-// Variabel untuk sistem Timer (Pengganti delay)
-unsigned long previousMillis = 0;
-const long interval = 2000; // Waktu jeda kirim data (2000 ms = 2 detik)
+// Interval terpisah:
+// - Sensor & Buzzer lokal baca setiap 1 detik (aktif 24 jam, baik ONLINE maupun OFFLINE tanpa WiFi!)
+// - Kirim data ke Firebase setiap 5 detik (stabil untuk SSL & RAM)
+unsigned long lastSensorReadMillis  = 0;
+const long sensorReadInterval       = 1000;  // 1 detik (deteksi cepat anomali gas & buzzer)
 
-// Variabel untuk membaca durasi tombol ditekan
-unsigned long buttonPressTime = 0;
-bool isPressing = false;
+unsigned long lastFirebaseMillis    = 0;
+const long firebaseInterval         = 5000;  // 5 detik sekali kirim sensor ke Firebase
+
+unsigned long lastWifiCheckMillis   = 0;
+const long wifiCheckInterval        = 5000;  // Cek perintah ganti WiFi tiap 5 detik (bergantian)
+
+unsigned long lastFirebaseRetry     = 0;
+unsigned long buttonPressTime       = 0;
+bool isPressing                     = false;
+bool firebaseInitialized            = false;
+bool hasSyncedBootWifi              = false;
+bool wasWifiConnected               = false;
+
+// Nilai sensor terakhir (dipakai bersama oleh mode Offline Buzzer & mode Online Firebase)
+int raw135         = 0;
+int raw4           = 0;
+int nilaiPPM135    = 0;
+int nilaiPPM4      = 0;
+int nilaiPPMUtama  = 0;
+String statusUdara = "aman";
+
+// ============================================================================
+// FUNGSI SENSOR & BUZZER LOKAL (SELALU JALAN MESKIPUN TIDAK ADA WIFI / OFFLINE)
+// ============================================================================
+void readSensorsAndUpdateBuzzer() {
+  long sum135 = 0;
+  long sum4 = 0;
+  for (int i = 0; i < 10; i++) {
+    sum135 += analogRead(mq135Pin);
+    sum4   += analogRead(mq4Pin);
+    delay(5);
+  }
+
+  raw135 = sum135 / 10;
+  raw4   = sum4 / 10;
+
+  nilaiPPM135   = raw135 * 0.75;
+  nilaiPPM4     = raw4 * 0.75;
+  nilaiPPMUtama = max(nilaiPPM135, nilaiPPM4);
+
+  if (nilaiPPM135 > 1200 || nilaiPPM4 > 1200) {
+    statusUdara = "bahaya";
+    tone(buzzerPin, buzzerFreq);
+  } else {
+    statusUdara = "aman";
+    noTone(buzzerPin);
+    digitalWrite(buzzerPin, HIGH);
+  }
+}
+
+// ============================================================================
+// INISIALISASI FIREBASE SAAT WIFI TERSEDIA (TIDAK MEMBLOKIR SAAT MODE OFFLINE)
+// ============================================================================
+void ensureFirebaseReady() {
+  if (firebaseInitialized) return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (millis() - lastFirebaseRetry < 5000 && lastFirebaseRetry != 0) return;
+
+  lastFirebaseRetry = millis();
+  Serial.println("[Firebase] WiFi terhubung, menginisialisasi koneksi Firebase...");
+
+  config.api_key = API_KEY;
+  config.database_url = DATABASE_URL;
+  config.timeout.serverResponse = 5 * 1000;
+  config.timeout.socketConnection = 5 * 1000;
+
+  if (Firebase.signUp(&config, &auth, "", "")) {
+    Serial.println("[Firebase] Koneksi ke Firebase Siap!");
+    fbdo.setBSSLBufferSize(4096, 1024);
+    fbdo.setResponseSize(1024);
+    Firebase.begin(&config, &auth);
+    Firebase.reconnectWiFi(true);
+    firebaseInitialized = true;
+    hasSyncedBootWifi = false;
+  } else {
+    Serial.printf("[Firebase] Gagal init (coba lagi 5 dtk): %s\\n",
+                  config.signer.signupError.message.c_str());
+  }
+}
+
+void sendWifiStatusToFirebase(const String& wifiStatus, const String& wifiMessage) {
+  if (WiFi.status() != WL_CONNECTED || !firebaseInitialized || !Firebase.ready()) return;
+  FirebaseJson stJson;
+  stJson.set("wifi_ssid", WiFi.SSID());
+  stJson.set("ip_address", WiFi.localIP().toString());
+  stJson.set("wifi_rssi", WiFi.RSSI());
+  stJson.set("wifi_status", wifiStatus);
+  stJson.set("wifi_message", wifiMessage);
+  stJson.set("wifi_cmd_pending", false);
+  Firebase.RTDB.updateNodeSilent(&fbdo, DEVICE_ID, &stJson);
+}
+
+void handleRemoteWifiCommand() {
+  if (WiFi.status() != WL_CONNECTED || !firebaseInitialized || !Firebase.ready()) return;
+
+  String basePath = String(DEVICE_ID);
+  if (!Firebase.RTDB.getBool(&fbdo, basePath + "/wifi_cmd_pending")) {
+    return;
+  }
+  if (!fbdo.boolData()) {
+    return;
+  }
+
+  Serial.println("[WiFi-Remote] Perintah reset WiFi terdeteksi dari aplikasi!");
+
+  String action = "";
+  if (Firebase.RTDB.getJSON(&fbdo, basePath + "/wifi_command")) {
+    FirebaseJson &cmdJson = fbdo.jsonObject();
+    FirebaseJsonData jd;
+    if (cmdJson.get(jd, "action")) action = jd.stringValue;
+  }
+
+  // Hapus node perintah secepat mungkin agar tidak loop
+  Firebase.RTDB.deleteNode(&fbdo, basePath + "/wifi_command");
+
+  if (action == "reset_wifi") {
+    Serial.println("[WiFi-Remote] Reset WiFi -> membuka hotspot Setup_CarbonSense...");
+    FirebaseJson rstJson;
+    rstJson.set("status", "Offline");
+    rstJson.set("wifi_cmd_pending", false);
+    rstJson.set("wifi_status", "resetting");
+    rstJson.set("wifi_message", "Hotspot Setup_CarbonSense aktif! Sambungkan HP/Laptop ke Setup_CarbonSense.");
+    Firebase.RTDB.updateNodeSilent(&fbdo, DEVICE_ID, &rstJson);
+
+    noTone(buzzerPin);
+    digitalWrite(buzzerPin, HIGH);
+    wm.resetSettings();
+    delay(600);
+    ESP.restart();
+    return;
+  }
+
+  Firebase.RTDB.setBool(&fbdo, basePath + "/wifi_cmd_pending", false);
+}
 
 void setup() {
   Serial.begin(115200);
-  
-  pinMode(sensorPin, INPUT);
-  // Menggunakan resistor pull-up internal ESP32 untuk tombol
-  pinMode(buttonPin, INPUT_PULLUP); 
 
-  Serial.println("\\nMemulai sistem CarbonSense...");
-  
-  WiFiManager wm;
-  
-  // ESP32 mencoba menyambung ke WiFi yang dia ingat
-  bool res = wm.autoConnect("Setup_CarbonSense");
+  pinMode(mq135Pin, INPUT);
+  pinMode(mq4Pin, INPUT);
+  pinMode(buzzerPin, OUTPUT);
+  noTone(buzzerPin);
+  digitalWrite(buzzerPin, HIGH);
+  pinMode(buttonPin, INPUT_PULLUP);
 
-  if(!res) {
-    Serial.println("Gagal terhubung ke WiFi atau waktu tunggu habis. Restarting...");
-    ESP.restart(); 
-  } else {
-    Serial.println("Yeay! Berhasil terhubung ke WiFi rumah!");
-    Serial.print("Alamat IP: ");
+  Serial.println("\\nMemulai sistem CarbonSense (MQ-135 + MQ-4 + Offline Safety Mode)...");
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+
+  // PENTING: Non-blocking portal + timeout konek 10 detik
+  // Jika WiFi tidak ada / router mati, alat TIDAK restart & TIDAK macet — langsung masuk Mode Offline!
+  wm.setConfigPortalBlocking(false);
+  wm.setConnectTimeout(10);
+
+  bool res = wm.autoConnect(AP_NAME, AP_PASSWORD);
+
+  if (res) {
+    wasWifiConnected = true;
+    Serial.println("[ONLINE MODE] Berhasil terhubung ke WiFi tersimpan!");
+    Serial.print("WiFi Aktif   : ");
+    Serial.println(WiFi.SSID());
+    Serial.print("Alamat IP STA: ");
     Serial.println(WiFi.localIP());
-  }
-
-  // Konfigurasi Firebase
-  config.api_key = API_KEY;
-  config.database_url = DATABASE_URL;
-
-  if (Firebase.signUp(&config, &auth, "", "")) {
-    Serial.println("Koneksi ke Firebase Siap!");
+    wm.startWebPortal();
+    ensureFirebaseReady();
   } else {
-    Serial.printf("Error Firebase: %s\\n", config.signer.signupError.message.c_str());
+    wasWifiConnected = false;
+    Serial.println("[OFFLINE MODE] WiFi tidak ditemukan / belum disetup.");
+    Serial.println("[OFFLINE MODE] Sensor MQ-135, MQ-4 & Buzzer tetap AKTIF 24 JAM!");
+    Serial.printf("[OFFLINE MODE] Hotspot '%s' (pass: %s) aktif di http://%s\\n",
+                  AP_NAME, AP_PASSWORD, WiFi.softAPIP().toString().c_str());
   }
-
-  Firebase.begin(&config, &auth);
-  Firebase.reconnectWiFi(true);
 }
 
 void loop() {
-  // =========================================================
-  // 1. LOGIKA TOMBOL RESET WIFI (Ditekan Tahan 3 Detik)
-  // =========================================================
-  if (digitalRead(buttonPin) == LOW) { 
+  wm.process();
+
+  // 1. Tombol Reset WiFi Fisik (Tahan BOOT 3 Detik)
+  if (digitalRead(buttonPin) == LOW) {
     if (!isPressing) {
       isPressing = true;
       buttonPressTime = millis();
-      Serial.println("Tombol terdeteksi! Tahan 3 detik untuk RESET WiFi...");
-    } else {
-      if (millis() - buttonPressTime > 3000) {
-        Serial.println("\\n[PERINGATAN] Menghapus memori WiFi...");
-        WiFiManager wm;
-        wm.resetSettings();
-        Serial.println("Memori WiFi bersih! Me-restart alat untuk masuk mode Setup...");
-        delay(1000);
-        ESP.restart();
-      }
+    } else if (millis() - buttonPressTime > 3000) {
+      noTone(buzzerPin);
+      digitalWrite(buzzerPin, HIGH);
+      wm.resetSettings();
+      delay(600);
+      ESP.restart();
     }
   } else {
-    isPressing = false; 
+    isPressing = false;
   }
 
-  // =========================================================
-  // 2. LOGIKA PEMBACAAN SENSOR & FIREBASE (Tanpa Delay)
-  // =========================================================
   unsigned long currentMillis = millis();
-  
-  if (currentMillis - previousMillis >= interval) {
-    previousMillis = currentMillis;
 
-    int nilaiPPM = analogRead(sensorPin) * 0.75;
-    String statusUdara = "aman"; 
-    
-    if (nilaiPPM > 1200) {
-      statusUdara = "bahaya";
-    }
+  // 2. PRIORITAS UTAMA: Baca Sensor & Kontrol Buzzer Tiap 1 Detik (ONLINE MAUPUN OFFLINE!)
+  if (currentMillis - lastSensorReadMillis >= sensorReadInterval) {
+    lastSensorReadMillis = currentMillis;
+    readSensorsAndUpdateBuzzer();
 
-    Serial.print("Nilai (PPM): ");
-    Serial.print(nilaiPPM);
-    Serial.print(" | Status: ");
-    Serial.println(statusUdara);
+    bool onlineNow = (WiFi.status() == WL_CONNECTED);
+    Serial.printf("[%s] MQ-135: %d PPM | MQ-4: %d PPM | Utama: %d PPM | Status: %s | Buzzer: %s | FreeHeap: %d\\n",
+                  onlineNow ? "ONLINE" : "OFFLINE",
+                  nilaiPPM135,
+                  nilaiPPM4,
+                  nilaiPPMUtama,
+                  statusUdara.c_str(),
+                  (statusUdara == "bahaya") ? "NYALA" : "MATI",
+                  ESP.getFreeHeap());
+  }
 
-    // Kirim ke Firebase
+  // 3. Deteksi perpindahan status WiFi (Offline <-> Online otomatis)
+  bool isOnline = (WiFi.status() == WL_CONNECTED);
+  if (isOnline && !wasWifiConnected) {
+    wasWifiConnected = true;
+    Serial.printf("[ONLINE MODE] WiFi tersambung ke '%s' (IP: %s)\\n",
+                  WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    wm.startWebPortal();
+  } else if (!isOnline && wasWifiConnected) {
+    wasWifiConnected = false;
+    Serial.println("[OFFLINE MODE] WiFi terputus! Sensor & Buzzer tetap aktif menjaga ruangan.");
+  }
+
+  // Jika sedang OFFLINE, lewati operasi Firebase (jangan memblokir sensor & buzzer!)
+  if (!isOnline) {
+    return;
+  }
+
+  // Pastikan Firebase sudah terinisialisasi setelah WiFi online
+  ensureFirebaseReady();
+  if (!firebaseInitialized) {
+    return;
+  }
+
+  // Bersihkan status 'resetting' lama di Firebase begitu alat berhasil online
+  if (!hasSyncedBootWifi && Firebase.ready()) {
+    hasSyncedBootWifi = true;
+    sendWifiStatusToFirebase("connected", "Terhubung ke WiFi: " + WiFi.SSID());
+  }
+
+  // 4. Kirim Data Sensor ke Firebase TIAP 5 DETIK SEKALI
+  if (currentMillis - lastFirebaseMillis >= firebaseInterval) {
+    lastFirebaseMillis = currentMillis;
+
     if (Firebase.ready()) {
-      Firebase.RTDB.setInt(&fbdo, "{{DEVICE_NAME}}/nilai_ppm", nilaiPPM);
-      Firebase.RTDB.setString(&fbdo, "{{DEVICE_NAME}}/status", statusUdara);
-      // Kirim ping counter sebagai heartbeat ke Firebase
       static int pingCount = 0;
       pingCount++;
-      Firebase.RTDB.setInt(&fbdo, "{{DEVICE_NAME}}/ping", pingCount);
-      // Parameter tambahan yang terdaftar di sistem
-      Firebase.RTDB.setString(&fbdo, "{{DEVICE_NAME}}/lastActive", "Baru saja");
-      Firebase.RTDB.setString(&fbdo, "{{DEVICE_NAME}}/userEmail", "{{USER_EMAIL}}");
+
+      FirebaseJson json;
+      json.set("nilai_ppm", nilaiPPMUtama);
+      json.set("mq135_ppm", nilaiPPM135);
+      json.set("mq4_ppm", nilaiPPM4);
+      json.set("status", statusUdara);
+      json.set("ping", pingCount);
+      json.set("lastActive", "Baru saja");
+      json.set("userEmail", USER_EMAIL);
+      json.set("wifi_ssid", WiFi.SSID());
+      json.set("ip_address", WiFi.localIP().toString());
+      json.set("wifi_rssi", WiFi.RSSI());
+
+      if (Firebase.RTDB.updateNodeSilent(&fbdo, DEVICE_ID, &json)) {
+        Serial.printf("[Firebase] Update #%d (5 dtk) berhasil!\\n", pingCount);
+      } else {
+        Serial.printf("[Firebase] Gagal: %s\\n", fbdo.errorReason().c_str());
+      }
     }
+  } else if (currentMillis - lastWifiCheckMillis >= wifiCheckInterval) {
+    // 5. Cek Perintah Ganti / Reset WiFi dari Aplikasi Web (tiap 5 detik, bergantian dengan sensor)
+    lastWifiCheckMillis = currentMillis;
+    handleRemoteWifiCommand();
   }
 }
 `;
@@ -138,7 +324,7 @@ export default function AdminDashboard() {
   const [orderActionNotice, setOrderActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [, setLoading] = useState(true);
   const [firebaseData, setFirebaseData] = useState<Record<string, any>>({});
-  const prevFirebaseSnapshotRef = useRef<Record<string, { ping: any; ppm: any }> | null>(null);
+  const prevFirebaseSnapshotRef = useRef<Record<string, { ping: any; ppm: any; mq135: any; mq4: any }> | null>(null);
   const [liveHeartbeats, setLiveHeartbeats] = useState<Record<string, number>>({});
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
@@ -159,7 +345,7 @@ export default function AdminDashboard() {
         setFirebaseData(data);
 
         const prevMap = prevFirebaseSnapshotRef.current;
-        const nextMap: Record<string, { ping: any; ppm: any }> = {};
+        const nextMap: Record<string, { ping: any; ppm: any; mq135: any; mq4: any }> = {};
         const now = Date.now();
         const updatedHeartbeats: Record<string, number> = {};
 
@@ -167,16 +353,20 @@ export default function AdminDashboard() {
           if (!val || typeof val !== 'object') continue;
           const curPing = val.ping;
           const curPpm = val.nilai_ppm !== undefined ? val.nilai_ppm : val.ppm;
-          nextMap[devId] = { ping: curPing, ppm: curPpm };
+          const curMq135 = val.mq135_ppm;
+          const curMq4 = val.mq4_ppm;
+          nextMap[devId] = { ping: curPing, ppm: curPpm, mq135: curMq135, mq4: curMq4 };
 
-          // Hitung sebagai heartbeat aktif hanya jika ping atau nilai_ppm benar-benar berubah setelah load awal
+          // Hitung sebagai heartbeat aktif jika ping, nilai_ppm, mq135_ppm, atau mq4_ppm berubah setelah load awal
           if (prevMap !== null) {
             const prev = prevMap[devId];
             const fbStatusLower = String(val.status || '').trim().toLowerCase();
             const changed =
               !prev ||
               (curPing !== undefined && curPing !== prev.ping) ||
-              (curPpm !== undefined && curPpm !== '--' && curPpm !== prev.ppm);
+              (curPpm !== undefined && curPpm !== '--' && curPpm !== prev.ppm) ||
+              (curMq135 !== undefined && curMq135 !== '--' && curMq135 !== prev.mq135) ||
+              (curMq4 !== undefined && curMq4 !== '--' && curMq4 !== prev.mq4);
             if (changed && fbStatusLower !== 'offline') {
               updatedHeartbeats[devId] = now;
             }

@@ -11,7 +11,9 @@ import {
   Cpu,
   Check,
   AlertCircle,
-  Layers
+  Layers,
+  Lock,
+  Save
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { api } from '../lib/api';
@@ -230,10 +232,17 @@ export default function Onboarding() {
   const [aiSummariesByDevice, setAiSummariesByDevice] = useState<Record<string, string>>({});
   const [loadingSummary, setLoadingSummary] = useState(false);
 
+  // Sequential form locking for side-by-side desktop mode:
+  // 0 = Form 1 active, 1 = Form 2 active (Form 1 locked), ..., activeBatchDevices.length = all forms confirmed
+  const [activeFormIdx, setActiveFormIdx] = useState<number>(0);
+  const [confirmedInBatch, setConfirmedInBatch] = useState<Record<string, boolean>>({});
+
   // Hydrate previously saved answers for any device entering activeBatchDevices
   const batchKey = activeBatchDevices.join('|');
   useEffect(() => {
     setFormError('');
+    setActiveFormIdx(0);
+    setConfirmedInBatch({});
     setAnswersByDevice(prev => {
       const next = { ...prev };
       let changed = false;
@@ -359,6 +368,57 @@ export default function Onboarding() {
     ? Math.round((totalBatchAnswered / totalBatchQuestions) * 100)
     : 0;
 
+  const allBatchFormsConfirmed =
+    isSideBySide &&
+    activeFormIdx >= activeBatchDevices.length &&
+    activeBatchDevices.every(devId => Boolean(confirmedInBatch[devId]) && getDeviceAnsweredCount(devId) === questions.length);
+
+  const handleSubmitSingleForm = (devId: string, devIdx: number) => {
+    setFormError('');
+    const firstMissing = questions.find(q => !getEffectiveAnswer(devId, q.id));
+    if (firstMissing) {
+      setFormError(
+        `Harap lengkapi pertanyaan "${firstMissing.title}" pada alat ${devId} terlebih dahulu sebelum melanjutkan.`
+      );
+      const el = document.getElementById(`onboarding-q-${devId}-${firstMissing.id}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      return;
+    }
+
+    // Save this form's answers to localStorage immediately
+    const finalAnswersArr = questions.map(q => ({
+      id: q.id,
+      value: getEffectiveAnswer(devId, q.id)
+    }));
+    localStorage.setItem(`cs_onboarding_answers_${devId}`, JSON.stringify(finalAnswersArr));
+
+    setConfirmedInBatch(prev => ({ ...prev, [devId]: true }));
+    const nextIdx = devIdx + 1;
+    setActiveFormIdx(nextIdx);
+
+    if (nextIdx < activeBatchDevices.length) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setTimeout(() => {
+        const finalEl = document.getElementById('batch-final-submit-section');
+        if (finalEl) {
+          finalEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }, 80);
+    }
+  };
+
+  const handleGoToPreviousForm = (targetIdx: number) => {
+    if (targetIdx < 0) return;
+    setFormError('');
+    setActiveFormIdx(targetIdx);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleProceedToSummary = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -469,6 +529,25 @@ export default function Onboarding() {
         localStorage.setItem(`cs_onboarding_completed_${userEmail}`, 'true');
       }
     }
+
+    // Add newly onboarded devices into cs_active_devices (keeping only verified onboarded devices)
+    try {
+      const existingActive = JSON.parse(localStorage.getItem('cs_active_devices') || '[]');
+      const validExisting = Array.isArray(existingActive)
+        ? existingActive.filter(
+            (id: string) =>
+              typeof id === 'string' &&
+              localStorage.getItem(`cs_device_onboarding_completed_${id}`) === 'true'
+          )
+        : [];
+      const mergedActive = Array.from(new Set([...validExisting, ...activeBatchDevices]));
+      localStorage.setItem('cs_active_devices', JSON.stringify(mergedActive));
+    } catch {
+      localStorage.setItem('cs_active_devices', JSON.stringify(activeBatchDevices));
+    }
+
+    // Notify GasAnomalyNotifier so newly onboarded devices immediately start real-time monitoring
+    window.dispatchEvent(new CustomEvent('cs-device-onboarded', { detail: activeBatchDevices }));
 
     const nextRemaining = remainingAfterBatch.filter(
       id => localStorage.getItem(`cs_device_onboarding_completed_${id}`) !== 'true'
@@ -776,7 +855,12 @@ export default function Onboarding() {
             <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-md flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={() => setShowSummary(false)}
+                onClick={() => {
+                  setShowSummary(false);
+                  if (isSideBySide) {
+                    setActiveFormIdx(Math.max(0, activeBatchDevices.length - 1));
+                  }
+                }}
                 className="py-2.5 sm:py-0 text-xs font-bold text-[#475569] hover:text-[#0F172A] flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" /> Ubah Jawaban
@@ -809,31 +893,123 @@ export default function Onboarding() {
               </div>
             )}
 
+            {/* Sequential Stepper Indicator for Side-by-Side Mode */}
+            {isSideBySide && (
+              <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeBatchDevices.map((devId, idx) => {
+                    const isDone = idx < activeFormIdx && confirmedInBatch[devId];
+                    const isCurrent = idx === activeFormIdx;
+                    return (
+                      <div key={devId} className="flex items-center gap-2">
+                        <div
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                            isDone
+                              ? 'bg-[#DCFCE7] border-[#86EFAC] text-[#15803D]'
+                              : isCurrent
+                              ? 'bg-[#0284C7] border-[#0284C7] text-white shadow-sm'
+                              : 'bg-slate-100 border-slate-200 text-slate-500'
+                          }`}
+                        >
+                          {isDone ? (
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          ) : isCurrent ? (
+                            <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                          ) : (
+                            <Lock className="w-3 h-3" />
+                          )}
+                          <span>
+                            Form #{idx + 1}: <span className="font-mono">{devId}</span>
+                          </span>
+                        </div>
+                        {idx < activeBatchDevices.length - 1 && (
+                          <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] font-semibold text-[#475569]">
+                  {allBatchFormsConfirmed
+                    ? 'Semua form tersimpan — siap submit akhir!'
+                    : `Isi secara berurutan: Form #${activeFormIdx + 1} dari ${activeBatchDevices.length}`}
+                </span>
+              </div>
+            )}
+
             <div className={sideBySideGridClass}>
               {activeBatchDevices.map((devId, devIdx) => {
                 const devAnswered = getDeviceAnsweredCount(devId);
                 const devComplete = devAnswered === questions.length;
+                const isFormActive = !isSideBySide || devIdx === activeFormIdx;
+                const isFormCompletedLocked = isSideBySide && devIdx < activeFormIdx;
+                const isFormUpcomingLocked = isSideBySide && devIdx > activeFormIdx;
+                const isFormLocked = isSideBySide && !isFormActive;
+                const isLastInBatch = devIdx === activeBatchDevices.length - 1;
+                const prevDeviceId = devIdx > 0 ? activeBatchDevices[devIdx - 1] : '';
 
                 return (
                   <div
                     key={devId}
                     className={
                       isSideBySide
-                        ? 'bg-white/75 rounded-3xl p-4 border-2 border-[#BAE6FD] shadow-sm space-y-4'
+                        ? `rounded-3xl p-4 border-2 transition-all space-y-4 ${
+                            isFormActive
+                              ? 'bg-white border-[#0284C7] shadow-lg ring-4 ring-[#0284C7]/10'
+                              : isFormCompletedLocked
+                              ? 'bg-[#F0FDF4]/60 border-[#86EFAC] opacity-75'
+                              : 'bg-slate-100/80 border-dashed border-slate-300 opacity-55'
+                          }`
                         : 'space-y-5'
                     }
                   >
                     {/* Per-Device Header (shown prominently in Side-by-Side mode) */}
                     {isSideBySide && (
-                      <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-2">
+                      <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-2.5">
+                        {/* Prominent "Sebelumnya" Button at Top of Active Form (when devIdx > 0) */}
+                        {isFormActive && devIdx > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleGoToPreviousForm(devIdx - 1)}
+                            className="w-full py-2.5 px-3.5 rounded-xl bg-[#F0F9FF] hover:bg-[#0284C7] text-[#0284C7] hover:text-white border-2 border-[#0284C7]/45 hover:border-[#0284C7] font-extrabold text-xs transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <ArrowLeft className="w-4 h-4 shrink-0" />
+                            <span className="truncate">
+                              Sebelumnya (Edit Form #{devIdx}: {prevDeviceId})
+                            </span>
+                          </button>
+                        )}
+
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-8 h-8 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/25 flex items-center justify-center text-[#0284C7] shrink-0">
-                              <Cpu className="w-4 h-4" />
+                            <div
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
+                                isFormCompletedLocked
+                                  ? 'bg-[#DCFCE7] border-[#86EFAC] text-[#15803D]'
+                                  : isFormActive
+                                  ? 'bg-[#0284C7] border-[#0284C7] text-white'
+                                  : 'bg-slate-200 border-slate-300 text-slate-500'
+                              }`}
+                            >
+                              {isFormCompletedLocked ? (
+                                <Check className="w-4 h-4 stroke-[3]" />
+                              ) : isFormUpcomingLocked ? (
+                                <Lock className="w-4 h-4" />
+                              ) : (
+                                <Cpu className="w-4 h-4" />
+                              )}
                             </div>
                             <div className="min-w-0">
-                              <span className="text-[10px] font-mono uppercase tracking-wider text-[#0284C7] font-bold block leading-none">
-                                Alat #{batchRangeStart + devIdx}
+                              <span
+                                className={`text-[10px] font-mono uppercase tracking-wider font-bold block leading-none ${
+                                  isFormCompletedLocked
+                                    ? 'text-[#15803D]'
+                                    : isFormActive
+                                    ? 'text-[#0284C7]'
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                Form #{devIdx + 1} • Alat #{batchRangeStart + devIdx}
                               </span>
                               <h2 className="text-sm font-extrabold font-mono text-[#0F172A] truncate mt-0.5">
                                 {devId}
@@ -841,158 +1017,278 @@ export default function Onboarding() {
                             </div>
                           </div>
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                              devComplete
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 inline-flex items-center gap-1 ${
+                              isFormCompletedLocked
                                 ? 'bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC]'
-                                : 'bg-[#F0F9FF] text-[#0284C7] border border-[#BAE6FD]'
+                                : isFormUpcomingLocked
+                                ? 'bg-slate-200 text-slate-600 border border-slate-300'
+                                : devComplete
+                                ? 'bg-[#DCFCE7] text-[#15803D] border border-[#86EFAC]'
+                                : 'bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/30'
                             }`}
                           >
-                            {devComplete ? 'Lengkap ✓' : `${devAnswered}/${questions.length}`}
+                            {isFormCompletedLocked ? (
+                              <>
+                                <Lock className="w-2.5 h-2.5" /> Tersimpan
+                              </>
+                            ) : isFormUpcomingLocked ? (
+                              <>
+                                <Lock className="w-2.5 h-2.5" /> Terkunci
+                              </>
+                            ) : devComplete ? (
+                              'Siap Simpan ✓'
+                            ) : (
+                              `${devAnswered}/${questions.length}`
+                            )}
                           </span>
                         </div>
+
                         <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
                           <div
                             className={`h-full transition-all duration-300 ${
-                              devComplete ? 'bg-[#16A34A]' : 'bg-[#0284C7]'
+                              isFormCompletedLocked || devComplete ? 'bg-[#16A34A]' : 'bg-[#0284C7]'
                             }`}
                             style={{ width: `${Math.round((devAnswered / questions.length) * 100)}%` }}
                           />
                         </div>
+
+                        {isFormUpcomingLocked && (
+                          <div className="px-2.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                            <span>Selesaikan &amp; simpan Form #{devIdx} terlebih dahulu untuk membuka form ini.</span>
+                          </div>
+                        )}
+
+                        {isFormCompletedLocked && (
+                          <div className="px-2.5 py-2 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] text-[11px] font-semibold text-[#15803D] flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                            <span>Tersimpan &amp; terkunci. Klik tombol &ldquo;Sebelumnya&rdquo; pada form aktif untuk mengedit.</span>
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {/* Questions 1..6 for this device */}
-                    {questions.map((q, qIdx) => {
-                      const effectiveVal = getEffectiveAnswer(devId, q.id);
-                      const isCustomActive = Boolean(customModeByDevice[devId]?.[q.id]);
-                      const isAnswered = Boolean(effectiveVal);
+                    {/* Questions 1..6 for this device (locked when not active in side-by-side mode) */}
+                    <div className={isFormLocked ? 'space-y-4 pointer-events-none select-none' : isSideBySide ? 'space-y-4' : 'space-y-5'}>
+                      {questions.map((q, qIdx) => {
+                        const effectiveVal = getEffectiveAnswer(devId, q.id);
+                        const isCustomActive = Boolean(customModeByDevice[devId]?.[q.id]);
+                        const isAnswered = Boolean(effectiveVal);
 
-                      return (
-                        <div
-                          key={`${devId}-${q.id}`}
-                          id={`onboarding-q-${devId}-${q.id}`}
-                          className={`bg-white rounded-2xl ${
-                            isSideBySide ? 'p-4' : 'sm:rounded-3xl p-5 sm:p-6'
-                          } border shadow-sm transition-colors ${
-                            isAnswered ? 'border-[#0284C7]/45' : 'border-slate-200'
+                        return (
+                          <div
+                            key={`${devId}-${q.id}`}
+                            id={`onboarding-q-${devId}-${q.id}`}
+                            className={`bg-white rounded-2xl ${
+                              isSideBySide ? 'p-4' : 'sm:rounded-3xl p-5 sm:p-6'
+                            } border shadow-sm transition-colors ${
+                              isAnswered ? 'border-[#0284C7]/45' : 'border-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 mb-3">
+                              <span
+                                className={`w-6 h-6 sm:w-7 sm:h-7 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5 ${
+                                  isAnswered
+                                    ? 'bg-[#0284C7] text-white'
+                                    : 'bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/20'
+                                }`}
+                              >
+                                {isAnswered ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : qIdx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <h3
+                                  className={`${
+                                    isSideBySide ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
+                                  } font-extrabold text-[#0F172A] leading-snug`}
+                                >
+                                  {q.title}
+                                </h3>
+                                <p className="text-[11px] sm:text-xs text-[#475569] mt-0.5 leading-relaxed">
+                                  {q.desc}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div
+                              className={`grid grid-cols-1 ${
+                                isSideBySide ? '' : 'sm:grid-cols-2'
+                              } gap-2`}
+                            >
+                              {q.options.map(opt => {
+                                const isSelected =
+                                  opt === 'Lainnya'
+                                    ? isCustomActive
+                                    : !isCustomActive && answersByDevice[devId]?.[q.id] === opt;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={isFormLocked}
+                                    key={opt}
+                                    onClick={() => handleSelectOption(devId, q, opt)}
+                                    className={`w-full ${
+                                      isSideBySide ? 'p-2.5 sm:p-3 rounded-xl' : 'p-3.5 rounded-2xl'
+                                    } border text-left transition-all flex items-center justify-between gap-2.5 ${
+                                      isFormLocked ? 'cursor-not-allowed' : 'cursor-pointer'
+                                    } ${
+                                      isSelected
+                                        ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0284C7] shadow-xs'
+                                        : 'bg-[#F9FAFB] border-slate-200 text-[#0F172A] hover:border-[#0284C7]/50 hover:bg-white'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`font-bold leading-snug ${
+                                        isSideBySide ? 'text-xs' : 'text-xs sm:text-sm'
+                                      }`}
+                                    >
+                                      {opt === 'Lainnya' ? 'Lainnya (Tulis Sendiri)' : opt}
+                                    </span>
+                                    <span
+                                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                        isSelected
+                                          ? 'border-[#0284C7] bg-[#0284C7]'
+                                          : 'border-slate-300'
+                                      }`}
+                                    >
+                                      {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {q.allowCustom && isCustomActive && (
+                              <div className="mt-2.5 p-3 rounded-xl bg-[#F0F9FF] border border-[#0284C7]/35 space-y-1.5">
+                                <label className="block text-[11px] font-bold text-[#0284C7]">
+                                  Tuliskan Jawaban Anda:
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={isFormLocked}
+                                  value={customTextByDevice[devId]?.[q.id] || ''}
+                                  onChange={(e) => handleCustomTextChange(devId, q.id, e.target.value)}
+                                  placeholder={q.customPlaceholder || 'Ketik jawaban Anda...'}
+                                  className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-base sm:text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7] disabled:bg-slate-100"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Dedicated Per-Form Submit Button (Side-by-Side Mode) */}
+                    {isSideBySide && isFormActive && (
+                      <div className="pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleSubmitSingleForm(devId, devIdx)}
+                          className={`w-full py-3.5 px-4 rounded-2xl font-extrabold text-xs transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] ${
+                            devComplete
+                              ? 'bg-[#16A34A] hover:bg-green-700 text-white shadow-[#16A34A]/25'
+                              : 'bg-[#0284C7] hover:bg-[#0369A1] text-white shadow-[#0284C7]/25'
                           }`}
                         >
-                          <div className="flex items-start gap-2.5 mb-3">
-                            <span
-                              className={`w-6 h-6 sm:w-7 sm:h-7 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5 ${
-                                isAnswered
-                                  ? 'bg-[#0284C7] text-white'
-                                  : 'bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/20'
-                              }`}
-                            >
-                              {isAnswered ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : qIdx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <h3
-                                className={`${
-                                  isSideBySide ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
-                                } font-extrabold text-[#0F172A] leading-snug`}
-                              >
-                                {q.title}
-                              </h3>
-                              <p className="text-[11px] sm:text-xs text-[#475569] mt-0.5 leading-relaxed">
-                                {q.desc}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div
-                            className={`grid grid-cols-1 ${
-                              isSideBySide ? '' : 'sm:grid-cols-2'
-                            } gap-2`}
-                          >
-                            {q.options.map(opt => {
-                              const isSelected =
-                                opt === 'Lainnya'
-                                  ? isCustomActive
-                                  : !isCustomActive && answersByDevice[devId]?.[q.id] === opt;
-                              return (
-                                <button
-                                  type="button"
-                                  key={opt}
-                                  onClick={() => handleSelectOption(devId, q, opt)}
-                                  className={`w-full ${
-                                    isSideBySide ? 'p-2.5 sm:p-3 rounded-xl' : 'p-3.5 rounded-2xl'
-                                  } border text-left transition-all flex items-center justify-between gap-2.5 cursor-pointer ${
-                                    isSelected
-                                      ? 'bg-[#E0F2FE] border-[#0284C7] text-[#0284C7] shadow-xs'
-                                      : 'bg-[#F9FAFB] border-slate-200 text-[#0F172A] hover:border-[#0284C7]/50 hover:bg-white'
-                                  }`}
-                                >
-                                  <span
-                                    className={`font-bold leading-snug ${
-                                      isSideBySide ? 'text-xs' : 'text-xs sm:text-sm'
-                                    }`}
-                                  >
-                                    {opt === 'Lainnya' ? 'Lainnya (Tulis Sendiri)' : opt}
-                                  </span>
-                                  <span
-                                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                                      isSelected
-                                        ? 'border-[#0284C7] bg-[#0284C7]'
-                                        : 'border-slate-300'
-                                    }`}
-                                  >
-                                    {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-
-                          {q.allowCustom && isCustomActive && (
-                            <div className="mt-2.5 p-3 rounded-xl bg-[#F0F9FF] border border-[#0284C7]/35 space-y-1.5">
-                              <label className="block text-[11px] font-bold text-[#0284C7]">
-                                Tuliskan Jawaban Anda:
-                              </label>
-                              <input
-                                type="text"
-                                value={customTextByDevice[devId]?.[q.id] || ''}
-                                onChange={(e) => handleCustomTextChange(devId, q.id, e.target.value)}
-                                placeholder={q.customPlaceholder || 'Ketik jawaban Anda...'}
-                                className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 text-base sm:text-xs text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                          <Save className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isLastInBatch
+                              ? `Simpan Form #${devIdx + 1} (${devId})`
+                              : `Simpan Form #${devIdx + 1} & Lanjut ke Form #${devIdx + 2}`}
+                          </span>
+                          {!isLastInBatch && <ArrowRight className="w-4 h-4 shrink-0" />}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
 
             {/* Bottom Submit Action */}
-            <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-md flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-              <div className="text-xs text-[#475569]">
-                <strong className="text-[#0F172A]">
-                  {totalBatchAnswered} / {totalBatchQuestions}
-                </strong>{' '}
-                pertanyaan terjawab
-                {isSideBySide && ` (${activeBatchDevices.length} alat pada batch ini)`}.
-                {remainingAfterBatch.length > 0 && (
-                  <span className="block text-[11px] text-[#0284C7] font-semibold mt-0.5">
-                    Setelah ini masih ada {remainingAfterBatch.length} alat lagi yang akan langsung dilanjutkan otomatis.
+            {isSideBySide ? (
+              allBatchFormsConfirmed ? (
+                <div
+                  id="batch-final-submit-section"
+                  className="bg-gradient-to-br from-[#F0F9FF] via-white to-[#F0FDF4] rounded-3xl p-6 sm:p-8 border-2 border-[#0284C7] shadow-xl text-center space-y-4"
+                >
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#DCFCE7] border border-[#86EFAC] text-[#15803D] text-xs font-extrabold">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Semua {activeBatchDevices.length} Form Sudah Terisi &amp; Tersimpan!</span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#475569] max-w-xl mx-auto">
+                    Seluruh respons untuk{' '}
+                    <strong className="font-mono text-[#0F172A]">
+                      {activeBatchDevices.join(', ')}
+                    </strong>{' '}
+                    sudah lengkap. Tekan tombol besar di bawah untuk mengirimkan semua respons sekaligus.
+                    {remainingAfterBatch.length > 0 && (
+                      <span className="block text-[#0284C7] font-semibold mt-1">
+                        Setelah ini sistem akan langsung melanjutkan ke {remainingAfterBatch.length} alat berikutnya hingga tuntas.
+                      </span>
+                    )}
+                  </p>
+                  <button
+                    type="submit"
+                    className="w-full py-4 sm:py-5 px-8 rounded-2xl bg-gradient-to-r from-[#0284C7] to-[#16A34A] hover:from-[#0369A1] hover:to-green-700 text-white font-black text-base sm:text-lg tracking-wide transition-all shadow-xl shadow-[#0284C7]/30 flex items-center justify-center gap-3 cursor-pointer active:scale-[0.99]"
+                  >
+                    <CheckCircle2 className="w-6 h-6 shrink-0" />
+                    <span>
+                      Submit Semua Respons ({activeBatchDevices.length} Alat) &amp; Lihat Ringkasan
+                    </span>
+                    <ArrowRight className="w-6 h-6 shrink-0" />
+                  </button>
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleGoToPreviousForm(activeBatchDevices.length - 1)}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-[#F0F9FF] text-[#0284C7] border-2 border-[#0284C7]/40 hover:border-[#0284C7] font-extrabold text-xs transition-all cursor-pointer"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>
+                        Sebelumnya (Edit Form #{activeBatchDevices.length}:{' '}
+                        {activeBatchDevices[activeBatchDevices.length - 1]})
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <div className="text-xs text-[#475569] text-center sm:text-left">
+                    <strong className="text-[#0F172A]">
+                      {totalBatchAnswered} / {totalBatchQuestions}
+                    </strong>{' '}
+                    pertanyaan terjawab ({Object.keys(confirmedInBatch).length} dari{' '}
+                    {activeBatchDevices.length} form sudah disimpan).
+                    <span className="block text-[11px] text-[#475569] mt-0.5">
+                      Selesaikan &amp; klik tombol simpan pada setiap form secara berurutan untuk memunculkan tombol submit semua respons.
+                    </span>
+                  </div>
+                  <span className="px-3.5 py-2 rounded-xl bg-slate-100 border border-slate-200 text-slate-500 text-xs font-bold inline-flex items-center gap-1.5 shrink-0">
+                    <Lock className="w-3.5 h-3.5" /> Menunggu Semua Form Tersimpan
                   </span>
-                )}
+                </div>
+              )
+            ) : (
+              <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-md flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <div className="text-xs text-[#475569]">
+                  <strong className="text-[#0F172A]">
+                    {totalBatchAnswered} / {totalBatchQuestions}
+                  </strong>{' '}
+                  pertanyaan terjawab.
+                  {remainingAfterBatch.length > 0 && (
+                    <span className="block text-[11px] text-[#0284C7] font-semibold mt-0.5">
+                      Setelah ini masih ada {remainingAfterBatch.length} alat lagi yang akan langsung dilanjutkan otomatis.
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  className="px-6 py-3.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                >
+                  <span>Lihat Ringkasan &amp; Simpan</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="submit"
-                className="px-6 py-3.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer shrink-0"
-              >
-                <span>
-                  {isSideBySide
-                    ? `Lihat Ringkasan ${activeBatchDevices.length} Alat & Simpan`
-                    : 'Lihat Ringkasan & Simpan'}
-                </span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            </div>
+            )}
           </form>
         )}
       </main>

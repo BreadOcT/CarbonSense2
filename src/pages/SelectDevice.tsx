@@ -1,6 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { Database, Cpu, Check, ChevronRight, User, Plus, X, Home, Settings as SettingsIcon, MessageCircle, ShoppingBag, ShieldCheck, Clock } from 'lucide-react';
+import {
+  Database,
+  Cpu,
+  Check,
+  ChevronRight,
+  User,
+  Plus,
+  X,
+  Home,
+  Settings as SettingsIcon,
+  MessageCircle,
+  ShoppingBag,
+  ShieldCheck,
+  Clock,
+  Search,
+  CheckSquare,
+  Square
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { api, DeviceOrder } from '../lib/api';
 
@@ -10,6 +27,8 @@ export default function SelectDevice() {
   const [email, setEmail] = useState('');
   const [devices, setDevices] = useState<{ id: string; status: string }[]>([]);
   const [selectedDevices, setSelectedDevices] = useState<string[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [onboardingFilter, setOnboardingFilter] = useState<'all' | 'onboarded' | 'unonboarded'>('all');
   const [errorMsg, setErrorMsg] = useState('');
   const [isSimpleMode, setIsSimpleMode] = useState<boolean>(() => {
     return localStorage.getItem('cs_simple_mode') === 'true';
@@ -36,6 +55,21 @@ export default function SelectDevice() {
 
   const sanitizeRequestedId = (val: string) =>
     val.toUpperCase().replace(/\s+/g, '-').replace(/[.$#[\]/]/g, '');
+
+  const cleanUsernameSlug =
+    sanitizeRequestedId(username || email.split('@')[0] || 'USER')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'USER';
+  const deviceNamePrefix = `CS-${cleanUsernameSlug}-`;
+
+  const buildFullRequestedDeviceName = (rawSuffix: string) => {
+    const cleanedSuffix = sanitizeRequestedId(rawSuffix)
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    if (!cleanedSuffix) return '';
+    if (cleanedSuffix.startsWith(deviceNamePrefix)) return cleanedSuffix;
+    return `${deviceNamePrefix}${cleanedSuffix}`;
+  };
 
   const updateOrderQty = (nextQty: number) => {
     const clamped = Math.max(1, Math.min(50, Number.isNaN(nextQty) ? 1 : nextQty));
@@ -147,7 +181,7 @@ export default function SelectDevice() {
     setOrderError('');
 
     const cleanedIds = Array.from({ length: orderQty }, (_, i) =>
-      sanitizeRequestedId(orderRequestedIds[i] || '').trim()
+      buildFullRequestedDeviceName(orderRequestedIds[i] || '')
     );
 
     // Check duplicate non-empty requested names within this order
@@ -238,11 +272,176 @@ export default function SelectDevice() {
   };
 
   const isDeviceOnboarded = (devId: string) => {
-    return (
-      localStorage.getItem(`cs_device_onboarding_completed_${devId}`) === 'true' ||
-      Boolean(localStorage.getItem(`cs_ai_personality_${devId}`))
-    );
+    return localStorage.getItem(`cs_device_onboarding_completed_${devId}`) === 'true';
   };
+
+  const onboardedDeviceIds = useMemo(
+    () => devices.filter(d => isDeviceOnboarded(d.id)).map(d => d.id),
+    [devices]
+  );
+
+  const unonboardedDeviceIds = useMemo(
+    () => devices.filter(d => !isDeviceOnboarded(d.id)).map(d => d.id),
+    [devices]
+  );
+
+  const filteredDevices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return devices.filter(dev => {
+      const configured = isDeviceOnboarded(dev.id);
+      if (onboardingFilter === 'onboarded' && !configured) return false;
+      if (onboardingFilter === 'unonboarded' && configured) return false;
+      if (!q) return true;
+      const roomName = (getDeviceRoomProfile(dev.id)?.lokasi || '').toLowerCase();
+      const statusStr = String(dev.status || '').toLowerCase();
+      return (
+        dev.id.toLowerCase().includes(q) ||
+        roomName.includes(q) ||
+        statusStr.includes(q)
+      );
+    });
+  }, [devices, searchQuery, onboardingFilter]);
+
+  const allSelected = devices.length > 0 && selectedDevices.length === devices.length;
+  const onlyOnboardedSelected =
+    onboardedDeviceIds.length > 0 &&
+    selectedDevices.length === onboardedDeviceIds.length &&
+    onboardedDeviceIds.every(id => selectedDevices.includes(id));
+  const onlyUnonboardedSelected =
+    unonboardedDeviceIds.length > 0 &&
+    selectedDevices.length === unonboardedDeviceIds.length &&
+    unonboardedDeviceIds.every(id => selectedDevices.includes(id));
+
+  const handleSelectAll = () => {
+    setSelectedDevices(devices.map(d => d.id));
+  };
+
+  const handleSelectOnboarded = () => {
+    setSelectedDevices(onboardedDeviceIds);
+  };
+
+  const handleSelectUnonboarded = () => {
+    setSelectedDevices(unonboardedDeviceIds);
+  };
+
+  const handleClearSelection = () => {
+    setSelectedDevices([]);
+  };
+
+  const selectedUnonboardedCount = selectedDevices.filter(id => !isDeviceOnboarded(id)).length;
+  const selectedOnboardedCount = selectedDevices.length - selectedUnonboardedCount;
+
+  const renderDeviceToolbar = () => (
+    <div className="mb-3.5 space-y-2.5 shrink-0">
+      {/* Row 1: Search Input + Filter View Tabs side-by-side on desktop */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+        <div className="relative flex-1 min-w-0">
+          <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="CS-DEV-001, Dapur, Online..."
+            className="w-full pl-9 pr-8 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 text-xs sm:text-sm text-[#0F172A] placeholder:text-slate-400 focus:bg-white focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/15 transition"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-[#0F172A] hover:bg-slate-100 cursor-pointer"
+              title="Hapus pencarian"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {/* Filter View Tabs */}
+        <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200 text-[11px] shrink-0 self-start sm:self-auto">
+          {[
+            { key: 'all' as const, label: `Semua (${devices.length})` },
+            { key: 'onboarded' as const, label: `Sudah (${onboardedDeviceIds.length})` },
+            { key: 'unonboarded' as const, label: `Belum (${unonboardedDeviceIds.length})` }
+          ].map(tab => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setOnboardingFilter(tab.key)}
+              className={`px-2.5 py-1.5 rounded-lg font-bold transition cursor-pointer whitespace-nowrap ${
+                onboardingFilter === tab.key
+                  ? 'bg-white text-[#0284C7] shadow-sm'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Row 2: Compact Quick Bulk Select Strip */}
+      <div className="px-3 py-2 rounded-xl bg-[#F8FAFC] border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-bold text-[#475569] mr-0.5">Pilih Cepat:</span>
+          <button
+            type="button"
+            onClick={allSelected ? handleClearSelection : handleSelectAll}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer inline-flex items-center gap-1 ${
+              allSelected
+                ? 'bg-[#0284C7] text-white border-[#0284C7] shadow-sm'
+                : 'bg-white text-[#0F172A] border-slate-300 hover:border-[#0284C7] hover:text-[#0284C7]'
+            }`}
+          >
+            <CheckSquare className="w-3.5 h-3.5" />
+            <span>Semua ({devices.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSelectOnboarded}
+            disabled={onboardedDeviceIds.length === 0}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              onlyOnboardedSelected
+                ? 'bg-[#16A34A] text-white border-[#16A34A] shadow-sm'
+                : 'bg-[#F0FDF4] text-[#15803D] border-[#86EFAC] hover:bg-[#DCFCE7]'
+            }`}
+          >
+            Sudah Onboarding ({onboardedDeviceIds.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSelectUnonboarded}
+            disabled={unonboardedDeviceIds.length === 0}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              onlyUnonboardedSelected
+                ? 'bg-[#EA580C] text-white border-[#EA580C] shadow-sm'
+                : 'bg-[#FFF7ED] text-[#C2410C] border-[#FDBA74] hover:bg-[#FFEDD5]'
+            }`}
+          >
+            Belum Onboarding ({unonboardedDeviceIds.length})
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          {(searchQuery || onboardingFilter !== 'all') && (
+            <span className="text-[11px] text-[#64748B] font-medium">
+              Tampil: {filteredDevices.length}
+            </span>
+          )}
+          {selectedDevices.length > 0 && (
+            <button
+              type="button"
+              onClick={handleClearSelection}
+              className="text-[11px] font-bold text-[#DC2626] hover:underline cursor-pointer inline-flex items-center gap-1"
+            >
+              <Square className="w-3 h-3" /> Kosongkan
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   const handleManualBind = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -276,10 +475,13 @@ export default function SelectDevice() {
     }
 
     localStorage.setItem('cs_user', JSON.stringify({ username, email }));
-    localStorage.setItem('cs_active_devices', JSON.stringify(selectedDevices));
 
-    // Check which selected devices have NOT yet completed their 1-time per-device onboarding
+    // Separate already-onboarded devices vs unconfigured devices strictly
+    const configuredDevices = selectedDevices.filter(id => isDeviceOnboarded(id));
     const unconfiguredDevices = selectedDevices.filter(id => !isDeviceOnboarded(id));
+
+    // NEVER put unonboarded devices into cs_active_devices until they finish onboarding!
+    localStorage.setItem('cs_active_devices', JSON.stringify(configuredDevices));
 
     if (unconfiguredDevices.length > 0) {
       localStorage.setItem('cs_pending_onboarding_devices', JSON.stringify(unconfiguredDevices));
@@ -291,10 +493,10 @@ export default function SelectDevice() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-between bg-[#F0F9FF] text-[#0F172A] font-sans">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-[#F0F9FF] text-[#0F172A] font-sans">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-40 bg-white border-b border-slate-200 shrink-0">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           <Link to="/" className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <span
               className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl shadow-md shrink-0"
@@ -346,320 +548,350 @@ export default function SelectDevice() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 flex items-center justify-center p-4 sm:p-6 my-4">
-        <motion.div
-          initial={{ opacity: 0, y: 15 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="max-w-xl w-full"
-        >
-          {errorMsg && (
-            <div className="mb-5 p-4 border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold rounded-2xl">
-              {errorMsg}
-            </div>
-          )}
+      {/* Main Content: Full-Width 1-Screen 2-Column Layout on Desktop (No Page Scroll Needed!) */}
+      <main className="flex-1 min-h-0 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 sm:py-5 pb-24 lg:pb-5 flex flex-col">
+        {errorMsg && (
+          <div className="mb-3 p-3.5 border border-[#FECACA] bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold rounded-2xl shrink-0">
+            {errorMsg}
+          </div>
+        )}
 
-          {orderSuccessMsg && (
-            <div className="mb-5 p-4 border border-[#86EFAC] bg-[#F0FDF4] text-[#15803D] text-xs font-semibold rounded-2xl flex items-start justify-between gap-2">
-              <span>{orderSuccessMsg}</span>
+        {orderSuccessMsg && (
+          <div className="mb-3 p-3.5 border border-[#86EFAC] bg-[#F0FDF4] text-[#15803D] text-xs font-semibold rounded-2xl flex items-start justify-between gap-2 shrink-0">
+            <span>{orderSuccessMsg}</span>
+            <button
+              type="button"
+              onClick={() => setOrderSuccessMsg('')}
+              className="text-[#15803D] hover:opacity-75 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
+          {/* LEFT COLUMN (4 cols): Title, Account, Primary Continue CTA, Quick Add/Order & Pending Orders */}
+          <div className="lg:col-span-4 flex flex-col gap-3.5 min-h-0 lg:overflow-y-auto pr-0.5">
+            {/* Title + User Account Card */}
+            <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-3.5">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center text-[#0284C7] shrink-0">
+                  {isSimpleMode ? <Home className="w-5 h-5" /> : <Database className="w-5 h-5" />}
+                </div>
+                <div className="min-w-0">
+                  {isSimpleMode && (
+                    <span className="inline-block px-2 py-0.5 rounded-full bg-[#DCFCE7] border border-[#16A34A]/30 text-[#16A34A] text-[10px] font-bold mb-1">
+                      Mode Sederhana
+                    </span>
+                  )}
+                  <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] leading-tight">
+                    {isSimpleMode ? 'Pilih Ruangan yang Dipantau' : 'Pilih Alat Pemantau Aktif'}
+                  </h1>
+                  <p className="text-[11px] sm:text-xs text-[#475569] mt-1 leading-relaxed">
+                    {isSimpleMode
+                      ? 'Sentuh ruangan di sebelah kanan lalu klik tombol biru di bawah untuk mulai memantau.'
+                      : 'Pilih alat yang ingin dipantau di sebelah kanan. Alat baru akan diminta atur ruangan 1x sebelum masuk Dashboard.'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Account Strip */}
+              <div className="flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-[#F8FAFC] border border-slate-200">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#E0F2FE] border border-[#0284C7]/25 flex items-center justify-center text-[#0284C7] shrink-0">
+                    <User className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-xs sm:text-sm font-extrabold text-[#0F172A] truncate">
+                      {username || 'Pengguna'}
+                    </h2>
+                    <p className="text-[11px] text-[#475569] font-mono truncate">{email}</p>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-lg bg-[#DCFCE7] border border-[#16A34A]/30 text-[#16A34A] text-[10px] font-mono font-bold uppercase shrink-0">
+                  Aktif
+                </span>
+              </div>
+            </div>
+
+            {/* Primary Action & Selection Summary Card (Always Visible Above the Fold!) */}
+            {devices.length > 0 && (
+              <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border-2 border-[#0284C7]/25 shadow-md space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#0F172A]">Siap Dilanjutkan</span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] text-[#0284C7] text-[11px] font-extrabold">
+                    {selectedDevices.length} / {devices.length} Alat
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-center">
+                  <div className="p-2 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0]">
+                    <div className="text-base font-black text-[#15803D] leading-none">
+                      {selectedOnboardedCount}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#166534] mt-1">Siap Dashboard</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-[#FFF7ED] border border-[#FED7AA]">
+                    <div className="text-base font-black text-[#EA580C] leading-none">
+                      {selectedUnonboardedCount}
+                    </div>
+                    <div className="text-[10px] font-bold text-[#9A3412] mt-1">Perlu Onboarding</div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleContinue}
+                  disabled={selectedDevices.length === 0}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white font-extrabold text-sm transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+                >
+                  <span>
+                    {selectedDevices.length === 0
+                      ? 'Pilih Minimal 1 Alat'
+                      : selectedUnonboardedCount > 0
+                      ? `Lanjutkan (${selectedDevices.length} Alat)`
+                      : isSimpleMode
+                      ? `Mulai Pantau (${selectedDevices.length} Ruangan)`
+                      : `Buka Dashboard (${selectedDevices.length} Alat)`}
+                  </span>
+                  <ChevronRight className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+            )}
+
+            {/* Quick Add / Order Actions */}
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setOrderSuccessMsg('')}
-                className="text-[#15803D] hover:opacity-75 cursor-pointer shrink-0"
+                onClick={() => setShowBindModal(true)}
+                className="py-3 px-3 rounded-2xl bg-white hover:bg-[#F0F9FF] border border-[#0284C7]/35 text-[#0284C7] font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Tautkan Alat</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOrderModal(true)}
+                className="py-3 px-3 rounded-2xl bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#16A34A]/35 text-[#15803D] font-bold text-xs flex items-center justify-center gap-1.5 shadow-xs transition cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>Pesan Alat Baru</span>
               </button>
             </div>
-          )}
 
-          {pendingOrders.length > 0 && (
-            <div className="mb-5 p-4 border border-[#FDE68A] bg-[#FFFBEB] rounded-2xl space-y-2">
-              <div className="flex items-center gap-2 text-[#B45309]">
-                <Clock className="w-4 h-4 shrink-0" />
-                <p className="text-xs font-extrabold">
-                  {pendingOrders.length} Pesanan Alat Menunggu ACC Admin
+            {/* Pending Orders Box (Compact in Left Column — never pushes device list down!) */}
+            {pendingOrders.length > 0 && (
+              <div className="p-3.5 border border-[#FDE68A] bg-[#FFFBEB] rounded-2xl space-y-2">
+                <div className="flex items-center gap-2 text-[#B45309]">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <p className="text-xs font-extrabold">
+                    {pendingOrders.length} Pesanan Menunggu ACC Admin
+                  </p>
+                </div>
+                <p className="text-[11px] text-[#92400E] leading-snug">
+                  Akan otomatis masuk ke daftar perangkat aktif setelah di-ACC Admin:
                 </p>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pr-0.5">
+                  {pendingOrders.map((ord) => (
+                    <span
+                      key={ord.id}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-[#FCD34D] text-[#B45309] text-[10px] font-mono font-bold"
+                    >
+                      {ord.requestedName || 'Otomatis (CS-DEV-xxx)'} • Menunggu ACC
+                    </span>
+                  ))}
+                </div>
               </div>
-              <p className="text-[11px] text-[#92400E] leading-relaxed">
-                Alat di bawah ini sudah masuk ke daftar Admin dan akan otomatis muncul di daftar perangkat aktif setelah di-ACC:
-              </p>
-              <div className="flex flex-wrap gap-1.5 pt-0.5">
-                {pendingOrders.map((ord) => (
-                  <span
-                    key={ord.id}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-[#FCD34D] text-[#B45309] text-[11px] font-mono font-bold"
-                  >
-                    {ord.requestedName || 'Otomatis (CS-DEV-xxx)'} • Belum di-ACC
-                  </span>
-                ))}
+            )}
+          </div>
+
+          {/* RIGHT COLUMN (8 cols): Full-Height Device List with Search, Quick Select & 2-Column Grid */}
+          <div className="lg:col-span-8 bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-lg flex flex-col min-h-0">
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-[#0284C7]" />
+                <h3 className="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-[#0284C7]">
+                  {isSimpleMode
+                    ? `Daftar Ruangan & Alat (${devices.length})`
+                    : `Daftar Alat Terdaftar (${devices.length})`}
+                </h3>
               </div>
+              <span className="text-[11px] text-[#64748B] font-semibold">
+                Klik kartu untuk memilih / membatalkan
+              </span>
             </div>
-          )}
 
-          {isSimpleMode ? (
-            /* ==================== SIMPLE MODE UI ==================== */
-            <div>
-              <div className="text-center mb-6">
-                <span className="inline-block px-3.5 py-1 rounded-full bg-[#DCFCE7] border border-[#16A34A]/30 text-[#16A34A] text-xs font-bold mb-3">
-                  Tampilan Mudah (Mode Sederhana)
-                </span>
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A]">Pilih Ruangan yang Dipantau</h1>
-                <p className="text-sm text-[#475569] mt-2 leading-relaxed">
-                  Halo <strong className="text-[#0F172A]">{username || 'Ibu/Bapak'}</strong>, sentuh ruangan yang ingin Anda lihat kondisi keamanannya, lalu tekan tombol biru di bawah.
-                </p>
+            {devices.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center py-10 text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD] flex items-center justify-center text-[#0284C7]">
+                  {isSimpleMode ? <Home className="w-7 h-7" /> : <Cpu className="w-7 h-7" />}
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F172A]">Belum Ada Alat Terhubung</h3>
+                  <p className="text-xs text-[#475569] mt-1 break-all max-w-sm">
+                    Akun <strong className="text-[#0284C7]">{email}</strong> belum memiliki perangkat terdaftar.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowBindModal(true)}
+                    className="px-4 py-2.5 bg-[#0284C7] hover:bg-[#0369A1] text-white font-bold rounded-xl transition-colors text-xs cursor-pointer"
+                  >
+                    + Tautkan ID Perangkat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowOrderModal(true)}
+                    className="px-4 py-2.5 bg-[#F0FDF4] hover:bg-[#DCFCE7] font-bold rounded-xl transition-colors text-xs border border-[#16A34A]/40 text-[#15803D] cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Pesan Alat Baru via WhatsApp</span>
+                  </button>
+                </div>
               </div>
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col">
+                {renderDeviceToolbar()}
 
-              <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-slate-200 shadow-lg mb-6">
-                {devices.length === 0 ? (
-                  <div className="py-8 text-center space-y-4">
-                    <div className="w-14 h-14 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD] flex items-center justify-center mx-auto text-[#0284C7]">
-                      <Home className="w-7 h-7" />
-                    </div>
-                    <div>
-                      <h3 className="text-base font-extrabold text-[#0F172A]">Belum Ada Alat Terhubung</h3>
-                      <p className="text-xs text-[#475569] mt-1 break-all">
-                        Akun <strong>{email}</strong> belum memiliki alat pemantau yang ditautkan.
-                      </p>
-                    </div>
-                    <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowBindModal(true)}
-                        className="px-5 py-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-xs transition-all cursor-pointer"
-                      >
-                        + Masukkan Kode Alat
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowOrderModal(true)}
-                        className="px-5 py-3 rounded-xl border border-[#16A34A]/40 bg-[#F0FDF4] hover:bg-[#DCFCE7] text-[#15803D] font-bold text-xs transition-all cursor-pointer inline-flex items-center justify-center gap-1.5"
-                      >
-                        <MessageCircle className="w-4 h-4" />
-                        <span>Pesan Alat Baru (WhatsApp)</span>
-                      </button>
-                    </div>
+                {filteredDevices.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center py-10 text-center rounded-2xl border border-dashed border-slate-200 bg-[#F8FAFC]">
+                    <Search className="w-6 h-6 text-slate-400 mb-2" />
+                    <p className="text-xs font-bold text-[#0F172A]">
+                      Tidak ada alat yang cocok dengan pencarian &quot;{searchQuery}&quot;
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setOnboardingFilter('all');
+                      }}
+                      className="mt-2 text-xs font-bold text-[#0284C7] hover:underline cursor-pointer"
+                    >
+                      Reset Pencarian &amp; Filter
+                    </button>
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {devices.map((dev) => {
+                  <div className="flex-1 min-h-0 overflow-y-auto pr-1 grid grid-cols-1 md:grid-cols-2 gap-2.5 content-start">
+                    {filteredDevices.map(dev => {
                       const isSelected = selectedDevices.includes(dev.id);
                       const isOffline = dev.status === 'Offline';
                       const devProfile = getDeviceRoomProfile(dev.id);
                       const configured = isDeviceOnboarded(dev.id);
                       const roomLabel = devProfile?.lokasi ? devProfile.lokasi : `Alat ${dev.id}`;
-                      return (
-                        <div
-                          key={dev.id}
-                          onClick={() => toggleDevice(dev.id)}
-                          className={`p-4 sm:p-5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 sm:gap-4 ${isSelected
-                              ? 'border-[#0284C7] bg-[#F0F9FF] shadow-sm'
-                              : 'border-slate-200 bg-[#F9FAFB] hover:bg-white'
-                            }`}
-                        >
-                          <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-                            <div
-                              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-2xl flex items-center justify-center shrink-0 ${isSelected ? 'bg-[#0284C7] text-white' : 'bg-slate-200 text-[#475569]'
-                                }`}
-                            >
-                              <Home className="w-5 h-5 sm:w-6 sm:h-6" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-                                <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] break-words">{roomLabel}</h3>
-                                {configured ? (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#DCFCE7] text-[#16A34A] border border-[#86EFAC]">
-                                    Ruangan Terkonfigurasi
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFEDD5] text-[#EA580C] border border-[#FDBA74]">
-                                    Perlu Atur Ruangan (1x)
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-[#475569] mt-0.5 font-mono truncate">Kode Alat: {dev.id}</p>
-                              <div className="flex items-center gap-1.5 mt-1.5">
-                                <span
-                                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
-                                    }`}
-                                />
-                                <span
-                                  className={`text-xs font-bold ${isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                                    }`}
-                                >
-                                  {isOffline ? 'Alat Sedang Mati / Terputus' : 'Alat Menyala & Siap Memantau'}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
+
+                      if (isSimpleMode) {
+                        return (
                           <div
-                            className={`w-7 h-7 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected ? 'border-[#0284C7] bg-[#0284C7] text-white' : 'border-slate-300 bg-white'
-                              }`}
-                          >
-                            {isSelected && <Check className="w-4 h-4 stroke-[3]" />}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {devices.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleContinue}
-                  className="w-full py-4 sm:py-5 rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-black text-base transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-                >
-                  <span>Mulai Pantau Ruangan Ini</span>
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              )}
-
-              <div className="mt-4 text-center flex flex-wrap items-center justify-center gap-x-3 gap-y-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBindModal(true)}
-                  className="text-xs text-[#0284C7] font-bold hover:underline cursor-pointer"
-                >
-                  + Masukkan Kode Alat
-                </button>
-                <span className="text-slate-300">|</span>
-                <button
-                  type="button"
-                  onClick={() => setShowOrderModal(true)}
-                  className="text-xs text-[#15803D] font-bold hover:underline cursor-pointer"
-                >
-                  Pesan Alat Baru via WhatsApp
-                </button>
-                <span className="text-slate-300">|</span>
-                <button
-                  type="button"
-                  onClick={toggleSimpleMode}
-                  className="text-xs text-[#475569] hover:text-[#0284C7] underline cursor-pointer"
-                >
-                  Ingin melihat daftar kode teknis alat? Klik di sini
-                </button>
-              </div>
-            </div>
-          ) : (
-            /* ==================== DETAILED MODE UI ==================== */
-            <div>
-              <div className="text-center mb-6">
-                <div className="w-14 h-14 rounded-2xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center mx-auto mb-3 text-[#0284C7]">
-                  <Database className="w-7 h-7" />
-                </div>
-                <h1 className="text-2xl font-extrabold text-[#0F172A]">Pilih Alat Pemantau Aktif</h1>
-                <p className="text-xs text-[#475569] mt-1">
-                  Setiap alat memiliki pengaturan kamar/ruangan tersendiri. Alat baru akan diminta pengaturan ruangan 1 kali sebelum masuk ke Dashboard.
-                </p>
-              </div>
-
-              {/* User Greeting Card */}
-              <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-5 mb-5 flex items-center justify-between gap-3 border border-slate-200 shadow-md">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#E0F2FE] border border-[#0284C7]/30 flex items-center justify-center text-[#0284C7] font-extrabold text-sm shrink-0">
-                    <User className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[11px] text-[#475569]">Selamat Datang,</p>
-                    <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] truncate">{username || 'Pengguna'}</h2>
-                    <p className="text-[11px] text-[#475569] font-mono truncate">{email}</p>
-                  </div>
-                </div>
-                <span className="px-2.5 sm:px-3 py-1 rounded-lg bg-[#DCFCE7] border border-[#16A34A]/30 text-[#16A34A] text-[10px] font-mono font-bold uppercase tracking-wider shrink-0">
-                  Aktif
-                </span>
-              </div>
-
-              {/* Device List Card */}
-              <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 mb-6 border border-slate-200 shadow-lg">
-                <div className="flex items-center justify-between gap-2 flex-wrap mb-4">
-                  <div className="flex items-center gap-2">
-                    <Cpu className="w-4 h-4 text-[#0284C7]" />
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#0284C7]">
-                      Daftar Alat Terdaftar ({devices.length})
-                    </h3>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setShowOrderModal(true)}
-                      className="text-xs font-bold text-[#15803D] hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" /> Pesan Alat
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowBindModal(true)}
-                      className="text-xs font-bold text-[#0284C7] hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Tautkan Alat
-                    </button>
-                  </div>
-                </div>
-
-                {devices.length === 0 ? (
-                  <div className="py-6 text-center">
-                    <Cpu className="w-10 h-10 text-slate-400 mx-auto mb-3" />
-                    <p className="text-xs text-[#475569] mb-4">
-                      Belum ada perangkat terdaftar atas email: <strong className="text-[#0284C7]">{email}</strong>
-                    </p>
-                    <div className="flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowBindModal(true)}
-                        className="px-4 py-2.5 bg-[#0284C7] hover:bg-[#0369A1] text-white font-bold rounded-xl transition-colors text-xs cursor-pointer"
-                      >
-                        + Tautkan ID Perangkat
-                      </button>
-                      <button
-                        type="button"
-                        className="px-4 py-2.5 bg-[#F0FDF4] hover:bg-[#DCFCE7] font-bold rounded-xl transition-colors text-xs border border-[#16A34A]/40 text-[#15803D] cursor-pointer inline-flex items-center gap-1.5"
-                        onClick={() => setShowOrderModal(true)}
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>Pesan Alat Baru via WhatsApp</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                    {devices.map(dev => {
-                      const isSelected = selectedDevices.includes(dev.id);
-                      const isOffline = dev.status === 'Offline';
-                      const devProfile = getDeviceRoomProfile(dev.id);
-                      const configured = isDeviceOnboarded(dev.id);
-                      return (
-                        <div
-                          key={dev.id}
-                          onClick={() => toggleDevice(dev.id)}
-                          className={`p-4 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${isSelected
-                              ? 'bg-[#F0F9FF] border-[#0284C7] shadow-sm'
-                              : 'bg-[#F9FAFB] border-slate-200 hover:bg-white'
+                            key={dev.id}
+                            onClick={() => toggleDevice(dev.id)}
+                            className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                              isSelected
+                                ? 'border-[#0284C7] bg-[#F0F9FF] shadow-sm'
+                                : 'border-slate-200 bg-[#F9FAFB] hover:bg-white'
                             }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div
-                              className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${isSelected ? 'border-[#0284C7] bg-[#0284C7] text-white' : 'border-slate-300 bg-white'
+                          >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <div
+                                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                  isSelected ? 'bg-[#0284C7] text-white' : 'bg-slate-200 text-[#475569]'
                                 }`}
+                              >
+                                <Home className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <h3 className="text-sm font-extrabold text-[#0F172A] truncate">
+                                    {roomLabel}
+                                  </h3>
+                                  {configured ? (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#DCFCE7] text-[#16A34A] border border-[#86EFAC]">
+                                      Siap
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFEDD5] text-[#EA580C] border border-[#FDBA74]">
+                                      Perlu Atur (1x)
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-[#475569] mt-0.5 font-mono truncate">
+                                  {dev.id}
+                                </p>
+                                <div className="flex items-center gap-1.5 mt-1">
+                                  <span
+                                    className={`w-2 h-2 rounded-full shrink-0 ${
+                                      isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
+                                    }`}
+                                  />
+                                  <span
+                                    className={`text-[11px] font-bold ${
+                                      isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                                    }`}
+                                  >
+                                    {isOffline ? 'Sedang Mati / Offline' : 'Aktif & Siap Pantau'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            <div
+                              className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                isSelected
+                                  ? 'border-[#0284C7] bg-[#0284C7] text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
                             >
                               {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                             </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h4 className="font-bold font-mono text-sm text-[#0F172A]">{dev.id}</h4>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={dev.id}
+                          onClick={() => toggleDevice(dev.id)}
+                          className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-2.5 ${
+                            isSelected
+                              ? 'bg-[#F0F9FF] border-[#0284C7] shadow-sm'
+                              : 'bg-[#F9FAFB] border-slate-200 hover:bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div
+                              className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
+                                isSelected
+                                  ? 'border-[#0284C7] bg-[#0284C7] text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="font-bold font-mono text-xs sm:text-sm text-[#0F172A] truncate">
+                                  {dev.id}
+                                </h4>
                                 {configured ? (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/30">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E0F2FE] text-[#0284C7] border border-[#0284C7]/30 truncate max-w-[140px]">
                                     {devProfile?.lokasi || 'Ruangan Teratur'}
                                   </span>
                                 ) : (
                                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFEDD5] text-[#EA580C] border border-[#FDBA74]">
-                                    Belum Diatur Ruangan
+                                    Belum Diatur
                                   </span>
                                 )}
                               </div>
-                              <div className="flex items-center gap-x-3 gap-y-1 flex-wrap mt-1">
-                                <p className="text-[11px] text-[#475569]">Status Alat: {dev.status}</p>
+                              <div className="flex items-center gap-x-2.5 gap-y-0.5 flex-wrap mt-1">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold">
+                                  <span
+                                    className={`w-2 h-2 rounded-full ${
+                                      isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A]'
+                                    }`}
+                                  />
+                                  <span className={isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'}>
+                                    {isOffline ? 'Terputus' : 'Terhubung'}
+                                  </span>
+                                </span>
                                 {configured && (
                                   <Link
                                     to={`/settings?deviceId=${encodeURIComponent(dev.id)}`}
@@ -672,44 +904,42 @@ export default function SelectDevice() {
                               </div>
                             </div>
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span
-                              className={`w-2 h-2 rounded-full ${isOffline ? 'bg-[#DC2626]' : 'bg-[#16A34A] animate-pulse'
-                                }`}
-                            />
-                            <span
-                              className={`text-[11px] font-bold hidden sm:inline ${isOffline ? 'text-[#DC2626]' : 'text-[#16A34A]'
-                                }`}
-                            >
-                              {isOffline ? 'Terputus' : 'Terhubung'}
-                            </span>
-                          </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
               </div>
-
-              {devices.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleContinue}
-                  className="w-full py-4 rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] text-white font-extrabold text-sm transition-all shadow-lg shadow-[#0284C7]/25 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
-                >
-                  <span>Lanjutkan ke Pemantauan</span>
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          )}
-        </motion.div>
+            )}
+          </div>
+        </div>
       </main>
+
+      {/* Mobile Sticky Bottom Continue Bar (Always Accessible on Small Screens) */}
+      {devices.length > 0 && (
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-slate-200 px-4 py-3 shadow-lg">
+          <button
+            type="button"
+            onClick={handleContinue}
+            disabled={selectedDevices.length === 0}
+            className="w-full py-3.5 px-4 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-50 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-md shadow-[#0284C7]/25 cursor-pointer"
+          >
+            <span>
+              {selectedDevices.length === 0
+                ? 'Pilih Minimal 1 Alat'
+                : selectedUnonboardedCount > 0
+                ? `Lanjutkan (${selectedDevices.length} Alat • ${selectedUnonboardedCount} Onboarding)`
+                : `Buka Dashboard (${selectedDevices.length} Alat)`}
+            </span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      )}
 
       {/* Manual Bind Device Modal */}
       <AnimatePresence>
         {showBindModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
@@ -769,12 +999,12 @@ export default function SelectDevice() {
       {/* WhatsApp Order Modal (Option A: Direct to Admin WhatsApp with Auto-Filled Account Info & Optional Custom ID Request) */}
       <AnimatePresence>
         {showOrderModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm overflow-y-auto">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 overflow-y-auto">
             <motion.div
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-white rounded-3xl p-6 max-w-md w-full border border-slate-200 shadow-2xl my-auto"
+              className="bg-white rounded-3xl p-6 max-w-lg w-full border border-slate-200 shadow-2xl my-auto"
             >
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2.5">
@@ -852,30 +1082,40 @@ export default function SelectDevice() {
                   </div>
 
                   {orderQty === 1 ? (
-                    <input
-                      type="text"
-                      value={orderRequestedIds[0] || ''}
-                      onChange={(e) => updateOrderRequestedId(0, e.target.value)}
-                      placeholder="CS-DAPUR-01"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs font-mono uppercase text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white"
-                    />
+                    <div className="flex items-stretch rounded-xl border border-slate-300 bg-[#F9FAFB] focus-within:border-[#0284C7] focus-within:bg-white overflow-hidden">
+                      <span className="px-3 py-2.5 bg-[#E0F2FE]/80 border-r border-slate-300 text-[#0284C7] text-xs font-mono font-extrabold select-none shrink-0 flex items-center">
+                        {deviceNamePrefix}
+                      </span>
+                      <input
+                        type="text"
+                        value={orderRequestedIds[0] || ''}
+                        onChange={(e) => updateOrderRequestedId(0, e.target.value)}
+                        placeholder="DAPUR"
+                        className="flex-1 min-w-0 px-3 py-2.5 bg-transparent text-xs font-mono uppercase text-[#0F172A] focus:outline-none"
+                      />
+                    </div>
                   ) : (
                     <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
                       {Array.from({ length: orderQty }, (_, idx) => {
-                        const sampleRooms = ['DAPUR', 'KAMAR', 'RUANG', 'GARASI', 'GUDANG'];
-                        const samplePlaceholder = `CS-${sampleRooms[idx % sampleRooms.length]}-${String(idx + 1).padStart(2, '0')}`;
+                        const sampleRooms = ['DAPUR', 'KAMAR', 'RUANG-TAMU', 'GARASI', 'GUDANG'];
+                        const samplePlaceholder = sampleRooms[idx % sampleRooms.length];
                         return (
                           <div key={idx} className="flex items-center gap-2">
                             <span className="w-16 shrink-0 px-2 py-2.5 rounded-xl bg-[#F0F9FF] border border-[#BAE6FD] text-[#0284C7] text-[11px] font-bold text-center">
                               Alat #{idx + 1}
                             </span>
-                            <input
-                              type="text"
-                              value={orderRequestedIds[idx] || ''}
-                              onChange={(e) => updateOrderRequestedId(idx, e.target.value)}
-                              placeholder={samplePlaceholder}
-                              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#F9FAFB] border border-slate-300 text-xs font-mono uppercase text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:bg-white"
-                            />
+                            <div className="flex-1 min-w-0 flex items-stretch rounded-xl border border-slate-300 bg-[#F9FAFB] focus-within:border-[#0284C7] focus-within:bg-white overflow-hidden">
+                              <span className="px-2.5 py-2.5 bg-[#E0F2FE]/80 border-r border-slate-300 text-[#0284C7] text-[11px] font-mono font-extrabold select-none shrink-0 flex items-center">
+                                {deviceNamePrefix}
+                              </span>
+                              <input
+                                type="text"
+                                value={orderRequestedIds[idx] || ''}
+                                onChange={(e) => updateOrderRequestedId(idx, e.target.value)}
+                                placeholder={samplePlaceholder}
+                                className="flex-1 min-w-0 px-2.5 py-2.5 bg-transparent text-xs font-mono uppercase text-[#0F172A] focus:outline-none"
+                              />
+                            </div>
                           </div>
                         );
                       })}
@@ -883,7 +1123,7 @@ export default function SelectDevice() {
                   )}
 
                   <p className="text-[11px] text-[#475569] mt-1.5 leading-relaxed">
-                    Nama alat akan langsung masuk ke daftar Admin untuk di-ACC. Jika dikosongkan, Admin akan menambahkan nama otomatis (misal <span className="font-mono font-semibold">CS-DEV-xxx</span>).
+                    Cukup ketik nama ruangan (otomatis diawali <span className="font-mono font-semibold text-[#0284C7]">{deviceNamePrefix}</span>). Jika dikosongkan, Admin akan memberi nama default <span className="font-mono font-semibold">CS-DEV-xxx</span>.
                   </p>
                 </div>
 
@@ -914,7 +1154,7 @@ export default function SelectDevice() {
         )}
       </AnimatePresence>
 
-      <footer className="py-5 text-center text-xs text-[#475569] border-t border-slate-200 bg-white">
+      <footer className="hidden lg:block shrink-0 py-2.5 text-center text-[11px] text-[#64748B] border-t border-slate-200 bg-white">
         CarbonSense — Sistem Pemantauan Keamanan Udara &amp; Gas
       </footer>
     </div>

@@ -1,0 +1,17 @@
+{
+  "name": "CarbonSense — Pemantau Udara & Gas",
+  "short_name": "CarbonSense",
+  "description": "Sistem pemantauan kebocoran gas CO dan kualitas udara real-time berbasis IoT dengan notifikasi anomali otomatis.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#F0F9FF",
+  "theme_color": "#0284C7",
+  "icons": [
+    {
+      "src": "/icon-192.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

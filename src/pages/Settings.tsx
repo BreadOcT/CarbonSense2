@@ -4,13 +4,16 @@ import {
   ArrowLeft, Save, LogOut, Wind, Brain, Sparkles, Bed, Laptop, Home, User, Users,
   Minimize2, Maximize2, Flame, Activity, ShieldCheck, ShieldAlert,
   HelpCircle, UserX, Cigarette, Car, Lock, RotateCw, ExternalLink, ShieldOff,
-  Plus, Phone, Cpu
+  Plus, Phone, Cpu, Wifi
 } from 'lucide-react';
-import { auth, db } from '../lib/firebase';
+import { auth, db, rtdb } from '../lib/firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { ref, onValue } from 'firebase/database';
 import { motion, AnimatePresence } from 'framer-motion';
 import { api } from '../lib/api';
 import { getStoredEmergencyContacts } from '../components/EmergencyContactsModal';
+import { isDeviceOnboarded } from '../components/GasAnomalyNotifier';
+import WifiConfigModal from '../components/WifiConfigModal';
 
 interface EmergencyContact {
   name: string;
@@ -51,6 +54,27 @@ export default function Settings() {
     { name: 'Kontak Utama', phone: '+6281234567890' }
   ]);
   const [saved, setSaved] = useState(false);
+  const [showWifiModal, setShowWifiModal] = useState(false);
+  const [deviceWifiState, setDeviceWifiState] = useState<{
+    ssid: string;
+    ip: string;
+    offline: boolean;
+  }>({ ssid: '', ip: '', offline: false });
+
+  useEffect(() => {
+    if (!selectedDeviceId) return;
+    const unsub = onValue(ref(rtdb, selectedDeviceId), snap => {
+      const data = snap.val();
+      if (!data || typeof data !== 'object') return;
+      const st = String(data.status || '').trim().toLowerCase();
+      setDeviceWifiState({
+        ssid: data.wifi_ssid ? String(data.wifi_ssid) : '',
+        ip: data.ip_address ? String(data.ip_address) : '',
+        offline: st === 'offline'
+      });
+    });
+    return () => unsub();
+  }, [selectedDeviceId]);
 
   const lokasiOptions = [
     { name: 'Dapur / Tempat Masak', icon: Flame },
@@ -99,7 +123,9 @@ export default function Settings() {
     let initialDevs: string[] = [];
     try {
       const act = JSON.parse(localStorage.getItem('cs_active_devices') || '[]');
-      if (Array.isArray(act)) initialDevs = act;
+      if (Array.isArray(act)) {
+        initialDevs = act.filter((id: string) => isDeviceOnboarded(id));
+      }
     } catch {
       // ignore
     }
@@ -108,7 +134,12 @@ export default function Settings() {
     if (userEmail) {
       api.devices.list(userEmail)
         .then(myDevs => {
-          const allIds = Array.from(new Set([...initialDevs, ...myDevs.map((d: any) => d.id)]));
+          const allIds = Array.from(
+            new Set([
+              ...initialDevs,
+              ...myDevs.map((d: any) => d.id).filter((id: string) => isDeviceOnboarded(id))
+            ])
+          );
           setAvailableDevices(allIds);
           if (!selectedDeviceId && allIds.length > 0) {
             setSelectedDeviceId(allIds[0]);
@@ -672,6 +703,56 @@ export default function Settings() {
               )}
             </div>
 
+            {/* Koneksi WiFi Perangkat (Hybrid Online + Offline Portal) */}
+            {selectedDeviceId && (
+              <div className="p-4 sm:p-6 bg-white border border-[#0284C7]/30 rounded-2xl sm:rounded-3xl shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                  <div className="flex items-center gap-2">
+                    <Wifi className="w-4 h-4 text-[#0284C7] shrink-0" />
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#0284C7]">
+                      Koneksi WiFi Perangkat ({selectedDeviceId})
+                    </h3>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                      deviceWifiState.offline
+                        ? 'bg-[#FEF2F2] text-[#DC2626] border-[#FCA5A5]'
+                        : 'bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]'
+                    }`}
+                  >
+                    {deviceWifiState.offline ? 'OFFLINE' : 'ONLINE'}
+                  </span>
+                </div>
+                <p className="text-xs text-[#475569] mb-3 leading-relaxed">
+                  Reset WiFi ESP32 langsung dari aplikasi untuk membuka kembali hotspot{' '}
+                  <strong className="font-mono text-[#0F172A]">Setup_CarbonSense</strong> saat ingin berpindah jaringan WiFi.
+                </p>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD]">
+                  <div className="text-xs space-y-0.5 min-w-0">
+                    <div className="text-[#475569]">
+                      WiFi Aktif:{' '}
+                      <strong className="text-[#0F172A]">
+                        {deviceWifiState.ssid || (deviceWifiState.offline ? 'Tidak terhubung' : 'Belum terbaca')}
+                      </strong>
+                    </div>
+                    {deviceWifiState.ip && (
+                      <div className="text-[11px] font-mono text-[#0284C7]">
+                        IP Lokal: {deviceWifiState.ip}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowWifiModal(true)}
+                    className="px-4 py-2.5 rounded-xl bg-[#DC2626] hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer shrink-0"
+                  >
+                    <Wifi className="w-3.5 h-3.5" />
+                    <span>Reset WiFi ESP32</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Submit Bar */}
             <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 sm:gap-4">
               <button
@@ -818,6 +899,13 @@ export default function Settings() {
           </div>
         )}
       </AnimatePresence>
+      {/* Hybrid WiFi Config Modal */}
+      <WifiConfigModal
+        isOpen={showWifiModal}
+        onClose={() => setShowWifiModal(false)}
+        deviceId={selectedDeviceId}
+        isDeviceOffline={deviceWifiState.offline}
+      />
     </div>
   );
 }

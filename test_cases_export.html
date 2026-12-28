@@ -1,499 +1,115 @@
 <!DOCTYPE html>
 <html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <title>CarbonSense - Rancangan Pengujian Perangkat Lunak</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 40px;
-            color: #333;
-        }
-        h1 {
-            color: #d97706;
-            border-bottom: 2px solid #d97706;
-            padding-bottom: 10px;
-        }
-        h2 {
-            color: #1e3a8a;
-            margin-top: 30px;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 15px;
-            margin-bottom: 30px;
-        }
-        th, td {
-            border: 1px solid #999;
-            padding: 10px;
-            text-align: left;
-            vertical-align: top;
-            font-size: 13px;
-        }
-        th {
-            background-color: #f3f4f6;
-            font-weight: bold;
-        }
-        .instructions {
-            background-color: #eff6ff;
-            border-left: 4px solid #3b82f6;
-            padding: 15px;
-            margin-bottom: 20px;
-            border-radius: 4px;
-            font-size: 14px;
-        }
-    </style>
-</head>
-<body>
-
-    <h1>Rancangan & Laporan Pengujian Perangkat Lunak - CarbonSense</h1>
-    
-    <div class="instructions">
-        <strong>Petunjuk Ekspor ke Google Docs:</strong><br>
-        1. Buka file HTML ini di browser Anda (klik dua kali file <code>test_cases_export.html</code>).<br>
-        2. Tekan <strong>Ctrl + A</strong> untuk menyeleksi seluruh halaman, lalu tekan <strong>Ctrl + C</strong> untuk menyalin (copy).<br>
-        3. Buka dokumen kosong di <strong>Google Docs</strong>, lalu tekan <strong>Ctrl + V</strong> untuk menempel (paste).<br>
-        4. Tabel beserta seluruh border, warna header, dan isinya akan langsung tertata rapi di dokumen Google Docs Anda.
-    </div>
-
-    <h2>Tabel Hasil Eksekusi Pengujian Fungsionalitas</h2>
-
-    <table>
-        <thead>
-            <tr>
-                <th style="width: 12%">Fungsionalitas</th>
-                <th style="width: 8%">ID Test Case</th>
-                <th style="width: 20%">Deskripsi / Skenario</th>
-                <th style="width: 12%">Pra Kondisi</th>
-                <th style="width: 18%">Langkah Pengujian</th>
-                <th style="width: 10%">Data Pengujian</th>
-                <th style="width: 15%">Hasil yang Diharapkan</th>
-                <th style="width: 15%">Hasil Aktual</th>
-                <th style="width: 10%">Status (Pass/Fail)</th>
-            </tr>
-        </thead>
-        <tbody>
-            <!-- LOGIN -->
-            <tr>
-                <td rowspan="3"><strong>Autentikasi (Login)</strong></td>
-                <td>TC 1.1</td>
-                <td>Pengguna tidak mengisikan email dan password</td>
-                <td>Pengguna berada pada halaman login (/login)</td>
-                <td>1. Buka halaman /login<br>2. Kosongkan email dan password<br>3. Klik tombol Login</td>
-                <td>-</td>
-                <td>Login gagal, sistem menampilkan pesan error validasi input di form.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 1.2</td>
-                <td>Pengguna mengisikan password yang salah</td>
-                <td>Pengguna berada pada halaman login (/login)</td>
-                <td>1. Masukkan email terdaftar<br>2. Masukkan password salah<br>3. Klik tombol Login</td>
-                <td>email: okto@gmail.com<br>password: salahpassword</td>
-                <td>Login gagal, muncul pesan alert "Email atau password salah!"</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 1.3</td>
-                <td>Pengguna mengisikan email dan password yang benar</td>
-                <td>Pengguna berada pada halaman login (/login)</td>
-                <td>1. Masukkan email terdaftar<br>2. Masukkan password benar<br>3. Klik tombol Login</td>
-                <td>email: okto@gmail.com<br>password: password123</td>
-                <td>Login berhasil, diarahkan ke halaman /select-device.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- REGISTRASI -->
-            <tr>
-                <td rowspan="3"><strong>Registrasi</strong></td>
-                <td>TC 2.1</td>
-                <td>Pengguna mengosongkan semua data registrasi</td>
-                <td>Pengguna berada pada halaman registrasi (/register)</td>
-                <td>1. Buka halaman /register<br>2. Klik tombol Daftar</td>
-                <td>-</td>
-                <td>Registrasi gagal, sistem menunjukkan validasi kolom wajib diisi.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 2.2</td>
-                <td>Pengguna mendaftarkan password kurang dari 6 karakter</td>
-                <td>Pengguna berada pada halaman registrasi (/register)</td>
-                <td>1. Isi nama dan email<br>2. Masukkan password &lt; 6 karakter<br>3. Klik tombol Daftar</td>
-                <td>nama: Okto<br>email: okto@gmail.com<br>password: 123</td>
-                <td>Registrasi gagal, muncul pesan error panjang minimal password.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 2.3 (Happy Path)</td>
-                <td>Pengguna mendaftarkan akun dengan data lengkap dan valid</td>
-                <td>Pengguna berada pada halaman registrasi (/register)</td>
-                <td>1. Isi nama, email, dan password valid<br>2. Klik tombol Daftar</td>
-                <td>nama: Okto<br>email: okto@gmail.com<br>password: password123</td>
-                <td>Registrasi berhasil, dialihkan ke halaman /onboarding.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- ONBOARDING -->
-            <tr>
-                <td rowspan="3"><strong>Onboarding</strong></td>
-                <td>TC 3.1</td>
-                <td>Pengguna baru mencoba bypass paksa halaman onboarding</td>
-                <td>Pengguna belum pernah menyelesaikan onboarding</td>
-                <td>1. Ketik URL /dashboard di address bar browser<br>2. Tekan Enter</td>
-                <td>-</td>
-                <td>Pengguna dialihkan paksa kembali ke halaman /onboarding.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 3.2</td>
-                <td>Pengguna lama mengulang onboarding dan membatalkannya</td>
-                <td>Pengguna sudah berstatus onboarding komplit</td>
-                <td>1. Di dashboard, klik "Ulangi Onboarding"<br>2. Ubah jawaban kuesioner<br>3. Klik tombol "Batal"</td>
-                <td>-</td>
-                <td>Kembali ke halaman dashboard tanpa mengubah konfigurasi onboarding lama.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 3.3 (Happy Path)</td>
-                <td>Pengguna baru menyelesaikan pengisian onboarding secara sukses</td>
-                <td>Pengguna pertama kali masuk halaman onboarding setelah register</td>
-                <td>1. Isi semua kuesioner penempatan sensor<br>2. Klik "Accept &amp; Lanjutkan"</td>
-                <td>-</td>
-                <td>Sistem menyimpan jawaban onboarding ke database MySQL &amp; localStorage, lalu me-redirect pengguna ke halaman /select-device.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- EDIT PROFIL -->
-            <tr>
-                <td rowspan="4"><strong>Edit Profil &amp; Password</strong></td>
-                <td>TC 4.1</td>
-                <td>Pengguna mengedit profil dengan mengosongkan kolom nama</td>
-                <td>Pengguna berada pada halaman profil (/profile)</td>
-                <td>1. Kosongkan kolom nama lengkap<br>2. Klik tombol Simpan</td>
-                <td>-</td>
-                <td>Profil gagal disimpan, muncul pesan peringatan/error.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 4.2</td>
-                <td>Pengguna mengubah password dengan password lama yang salah</td>
-                <td>Pengguna berada pada halaman profil (/profile)</td>
-                <td>1. Masukkan password lama yang keliru<br>2. Masukkan password baru<br>3. Klik Simpan</td>
-                <td>password lama: salah<br>password baru: baru123</td>
-                <td>Muncul pesan error "Password lama salah".</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 4.3 (Happy Path)</td>
-                <td>Pengguna sukses mengedit profil username/email</td>
-                <td>Pengguna berada pada halaman profil (/profile)</td>
-                <td>1. Masukkan nama lengkap baru yang valid<br>2. Klik tombol Simpan</td>
-                <td>nama: Okto Bagas</td>
-                <td>Profil berhasil diperbarui di database SQL, muncul notifikasi sukses, dan nama baru langsung diterapkan di dashboard.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 4.4 (Happy Path)</td>
-                <td>Pengguna sukses memperbarui password akun</td>
-                <td>Pengguna berada pada halaman profil (/profile)</td>
-                <td>1. Masukkan password lama yang benar<br>2. Masukkan password baru<br>3. Klik tombol Simpan</td>
-                <td>password lama: password123<br>password baru: password456</td>
-                <td>Password berhasil diperbarui di database SQL, muncul notifikasi sukses, dan login berikutnya wajib menggunakan password baru.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- QR CODE BINDING -->
-            <tr>
-                <td rowspan="2"><strong>Penautan Perangkat (QR Code)</strong></td>
-                <td>TC 5.1 (Happy Path)</td>
-                <td>Penautan perangkat otomatis melalui pemindaian QR Code</td>
-                <td>Pengguna memindai kode QR fisik perangkat</td>
-                <td>1. Akses URL /login?device=CS-DAPUR-01<br>2. Lakukan login sukses</td>
-                <td>-</td>
-                <td>Perangkat CS-DAPUR-01 otomatis terikat ke akun user di halaman /select-device.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 5.2 (Happy Path)</td>
-                <td>Memilih perangkat aktif dari daftar untuk masuk ke dashboard</td>
-                <td>Pengguna berada pada halaman pilih perangkat (/select-device)</td>
-                <td>1. Pilih salah satu perangkat aktif dari daftar<br>2. Klik tombol Lanjutkan</td>
-                <td>-</td>
-                <td>Dashboard berhasil dimuat untuk perangkat terpilih, menampilkan data telemetri real-time.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- AKTIVASI & REAKTIVASI -->
-            <tr>
-                <td rowspan="3"><strong>Aktivasi &amp; Reaktivasi</strong></td>
-                <td>TC 6.1</td>
-                <td>Membuka panduan reaktivasi otomatis saat status offline</td>
-                <td>Dashboard memantau status alat Offline</td>
-                <td>1. Putus koneksi alat (Firebase status offline)</td>
-                <td>-</td>
-                <td>Popup panduan reaktivasi otomatis terbuka di layar.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 6.2 (Happy Path)</td>
-                <td>Menyelesaikan panduan reaktivasi langkah terakhir</td>
-                <td>Popup panduan reaktivasi aktif</td>
-                <td>1. Klik lanjut hingga langkah 5<br>2. Klik tombol "Saya Mengerti"</td>
-                <td>-</td>
-                <td>Popup tertutup secara instan dan halaman dashboard me-reload otomatis.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 6.3 (Happy Path)</td>
-                <td>Perangkat terdeteksi Online kembali secara otomatis</td>
-                <td>Dashboard memantau status alat Offline</td>
-                <td>1. Sambungkan kembali alat ke listrik/internet (atau kirim data PPM baru ke Firebase)</td>
-                <td>-</td>
-                <td>Dashboard mendeteksi transisi Online secara instan, status bar berganti warna hijau 'Online', dan telemetry berjalan normal.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- AI ASSISTANT -->
-            <tr>
-                <td rowspan="3"><strong>Asisten Chat AI</strong></td>
-                <td>TC 7.1</td>
-                <td>AI menolak memberikan data palsu saat sensor sedang offline</td>
-                <td>Perangkat berstatus Offline</td>
-                <td>1. Tanyakan: "Berapa kadar PPM ruangan saya?"</td>
-                <td>-</td>
-                <td>AI menjawab bahwa sensor offline dan menyarankan reaktivasi.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 7.2 (Happy Path)</td>
-                <td>AI memproses ingatan konteks obrolan (memory)</td>
-                <td>Pengguna sedang berdialog dengan AI</td>
-                <td>1. Katakan: "Saya menaruh alat di kamar"<br>2. Tanyakan: "Di mana letak alat saya tadi?"</td>
-                <td>-</td>
-                <td>AI menjawab secara akurat bahwa alat ditaruh di kamar.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 7.3 (Happy Path)</td>
-                <td>AI memberikan panduan setup IoT secara lengkap</td>
-                <td>Pengguna sedang berdialog dengan AI</td>
-                <td>1. Tanyakan: "Bagaimana cara menyalakan alat CarbonSense dari awal?"</td>
-                <td>-</td>
-                <td>AI menjawab secara terperinci dengan langkah-langkah setup hardware, WiFi, captive portal, hingga binding akun.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- NAVIGASI HISTORI -->
-            <tr>
-                <td rowspan="4"><strong>Navigasi Histori Tanggal</strong></td>
-                <td>TC 8.1 (Happy Path)</td>
-                <td>Dashboard memfilter data harian secara default</td>
-                <td>Pengguna pertama kali memuat dashboard</td>
-                <td>1. Masuk ke dashboard perangkat</td>
-                <td>-</td>
-                <td>Opsi filter aktif adalah "Filter Tanggal" (today) dan data grafis ter-reset bersih untuk hari ini.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 8.2 (Happy Path)</td>
-                <td>Navigasi mundur ke hari kemarin dan maju ke besok</td>
-                <td>Pengguna memantau grafik historis</td>
-                <td>1. Klik tombol "← Kemarin"<br>2. Klik tombol "Besok →"</td>
-                <td>-</td>
-                <td>1. Grafik menampilkan tanggal kemarin.<br>2. Grafik maju kembali ke hari ini.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 8.3 (Happy Path)</td>
-                <td>Memilih tanggal kustom melalui DatePicker</td>
-                <td>Pengguna memantau grafik historis</td>
-                <td>1. Klik kolom input DatePicker<br>2. Pilih tanggal tertentu</td>
-                <td>tanggal: 2026-06-15</td>
-                <td>Grafik &amp; tabel menampilkan riwayat tanggal 15 Juni 2026.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 8.4</td>
-                <td>Penayangan indikator kosong saat tidak ada data</td>
-                <td>Tanggal yang dipilih tidak memiliki rekaman telemetri</td>
-                <td>1. Navigasikan ke tanggal kosong</td>
-                <td>-</td>
-                <td>Grafik menampilkan ilustrasi kosong dengan teks "Tidak Ada Data Telemetri".</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- EKSPOR LAPORAN -->
-            <tr>
-                <td><strong>Ekspor Laporan</strong></td>
-                <td>TC 9.1 (Happy Path)</td>
-                <td>Mengunduh berkas laporan dalam format PDF dan Excel</td>
-                <td>Pengguna memantau dashboard perangkat</td>
-                <td>1. Klik "Download XLSX"<br>2. Klik "Save PDF"</td>
-                <td>-</td>
-                <td>Berkas .xlsx dan .pdf berisi daftar telemetri berhasil terunduh ke komputer.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- PENGATURAN AI ASSISTANT -->
-            <tr>
-                <td rowspan="3"><strong>Pengaturan AI Assistant</strong></td>
-                <td>TC 10.1 (Happy Path)</td>
-                <td>Memuat konfigurasi AI dari local/Firestore</td>
-                <td>Pengguna membuka halaman Pengaturan (/settings)</td>
-                <td>1. Buka halaman /settings</td>
-                <td>-</td>
-                <td>Jawaban ruangan terisi otomatis berdasarkan profil tersimpan di Firestore/localStorage.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 10.2 (Happy Path)</td>
-                <td>Menyesuaikan parameter ruangan dan pemicu sensitivitas tinggi</td>
-                <td>Pengguna berada pada halaman profil ruangan (/settings)</td>
-                <td>1. Pilih kelompok rentan (Bayi/Balita) atau Kompor Gas<br>2. Klik Simpan Perubahan</td>
-                <td>-</td>
-                <td>Sistem menyinkronkan data, beralih secara otomatis ke "Modus Sensitivitas Tinggi" (indikator berwarna merah), dan memperbarui preferensi asisten AI.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 10.3 (Happy Path)</td>
-                <td>Menyimpan perubahan dan menutup popup keberhasilan</td>
-                <td>Muncul dialog "Profil AI Diperbarui!" di layar</td>
-                <td>1. Klik "Ke Dashboard" atau "Tutup"</td>
-                <td>-</td>
-                <td>Sistem menutup popup dan me-redirect pengguna ke halaman utama.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- PORTAL ADMIN -->
-            <tr>
-                <td rowspan="3"><strong>Portal &amp; Autentikasi Admin</strong></td>
-                <td>TC 11.1</td>
-                <td>Login admin dengan ID/Password kosong</td>
-                <td>Pengguna membuka halaman Login Admin (/admin)</td>
-                <td>1. Buka halaman /admin<br>2. Kosongkan kolom input<br>3. Klik Akses Sistem</td>
-                <td>-</td>
-                <td>Login gagal, form memblokir submit dan meminta pengisian kolom.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 11.2</td>
-                <td>Login admin dengan kredensial salah</td>
-                <td>Pengguna membuka halaman Login Admin (/admin)</td>
-                <td>1. Masukkan Admin ID/password salah<br>2. Klik Akses Sistem</td>
-                <td>email: admin_salah<br>password: salah123</td>
-                <td>Login gagal, muncul pesan alert error "Akses ditolak."</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 11.3 (Happy Path)</td>
-                <td>Login admin dengan kredensial benar</td>
-                <td>Pengguna membuka halaman Login Admin (/admin)</td>
-                <td>1. Masukkan Admin ID/password benar<br>2. Klik Akses Sistem</td>
-                <td>email: admin<br>password: admin123</td>
-                <td>Login berhasil, dialihkan ke halaman dashboard administrator (/admin/dashboard).</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- ADMIN DASHBOARD -->
-            <tr>
-                <td rowspan="5"><strong>Admin Dashboard (Manajemen Perangkat &amp; Pengguna)</strong></td>
-                <td>TC 12.1 (Happy Path)</td>
-                <td>Admin menambahkan perangkat IoT baru</td>
-                <td>Admin berada di halaman dashboard admin (/admin/dashboard)</td>
-                <td>1. Klik "+ Tambah Device"<br>2. Masukkan Device ID baru<br>3. Klik Simpan</td>
-                <td>ID: CS-DAPUR-OKTO</td>
-                <td>Perangkat terdaftar di MySQL, terinisialisasi di Firebase RTDB, dan muncul popup kode QR perangkat baru.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 12.2 (Happy Path)</td>
-                <td>Admin melakukan penautan (binding) perangkat manual ke email user</td>
-                <td>Admin berada di halaman dashboard admin (/admin/dashboard)</td>
-                <td>1. Klik "Bind ke User" pada perangkat<br>2. Masukkan/cari email user terdaftar<br>3. Klik Simpan</td>
-                <td>email: okto@gmail.com</td>
-                <td>Perangkat tertaut ke email user di database SQL dan Firebase status berubah menjadi "Online".</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 12.3 (Happy Path)</td>
-                <td>Admin melihat dan menyalin C++ Source Code ESP32 firmware</td>
-                <td>Admin berada di halaman dashboard admin (/admin/dashboard)</td>
-                <td>1. Klik "Source Code" pada perangkat terpilih<br>2. Klik tombol salin</td>
-                <td>-</td>
-                <td>C++ source code C++ dengan makro ID perangkat dan parameter WiFi/Firebase tersalin lengkap.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 12.4 (Happy Path)</td>
-                <td>Admin mengedit detail perangkat</td>
-                <td>Admin berada di halaman dashboard admin (/admin/dashboard)</td>
-                <td>1. Klik edit (ikon pensil)<br>2. Ubah Device ID, email owner, atau status PPM<br>3. Klik Simpan</td>
-                <td>ID: CS-DAPUR-OKTO-EDITED</td>
-                <td>Detail perangkat diperbarui secara konsisten di tabel database SQL dan Firebase RTDB.</td>
-                <td></td>
-                <td></td>
-            </tr>
-            <tr>
-                <td>TC 12.5 (Happy Path)</td>
-                <td>Admin menghapus perangkat dari sistem</td>
-                <td>Admin berada di halaman dashboard admin (/admin/dashboard)</td>
-                <td>1. Klik hapus (ikon tempat sampah) pada perangkat<br>2. Konfirmasi penghapusan</td>
-                <td>-</td>
-                <td>Perangkat terhapus dari MySQL dan cabang Firebase RTDB perangkat tersebut dihapus sepenuhnya.</td>
-                <td></td>
-                <td></td>
-            </tr>
-
-            <!-- LOGOUT -->
-            <tr>
-                <td><strong>Autentikasi (Logout)</strong></td>
-                <td>TC 13.1 (Happy Path)</td>
-                <td>Pengguna keluar dan menghapus seluruh sesi aktif</td>
-                <td>Pengguna berada pada dashboard</td>
-                <td>1. Klik tombol Logout</td>
-                <td>-</td>
-                <td>Keluar secara sukses, seluruh data sesi lokal (localStorage) dihapus bersih.</td>
-                <td></td>
-                <td></td>
-            </tr>
-        </tbody>
-    </table>
-
-</body>
-</html>
+<head><meta charset="UTF-8"><title>CarbonSense - Rancangan Pengujian Perangkat Lunak</title>
+<style>body{font-family:Arial,sans-serif;margin:32px;color:#0F172A;}h1{color:#0369A1;border-bottom:2px solid #0284C7;padding-bottom:10px;}h2{color:#0F172A;margin-top:28px;font-size:17px;}table{width:100%;border-collapse:collapse;margin:12px 0 24px 0;}th,td{border:1px solid #CBD5E1;padding:8px 10px;text-align:left;vertical-align:top;font-size:12px;line-height:1.45;}th{background:#E0F2FE;color:#0369A1;font-weight:bold;}tr:nth-child(even) td{background:#F8FAFC;}.meta{background:#F0F9FF;border-left:4px solid #0284C7;padding:12px 16px;margin:16px 0;font-size:13px;}</style>
+</head><body>
+<h1>Rancangan &amp; Pemetaan Test Case Pengujian Perangkat Lunak &mdash; CarbonSense</h1>
+<div class="meta"><strong>Total Modul:</strong> 13 Modul Fungsional &bull; <strong>Total Test Case:</strong> 65 Skenario (Registrasi hingga Halaman Akhir, Admin &amp; Logout)<br><strong>Dokumen Google Docs:</strong> <a href="https://docs.google.com/document/d/1Y_VwUU4NMwkzGs3jMv4QoHX0aIO6eh1M7kwoMuIwlu8/edit" target="_blank">Buka di Google Docs</a></div>
+<h2>1. Registrasi &amp; Setup Awal Kontak Darurat WhatsApp (`/register`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 1.1</td><td>Pengguna mengosongkan seluruh kolom registrasi</td><td>Pengguna berada di halaman <code>/register</code></td><td>1. Buka <code>/register</code><br>2. Kosongkan nama, email, dan kata sandi<br>3. Klik tombol &quot;Daftar &amp; Pilih Alat Pemantau&quot;</td><td>-</td><td>Registrasi gagal; muncul pesan error &quot;Harap lengkapi semua kolom pendaftaran.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 1.2</td><td>Pengguna memasukkan format email tidak valid</td><td>Pengguna berada di halaman <code>/register</code></td><td>1. Isi nama dan kata sandi valid<br>2. Isi email tanpa format <code>@domain</code><br>3. Klik tombol Daftar</td><td>nama: Budi<br>email: budi-invalid<br>password: password123</td><td>Registrasi gagal; muncul pesan error &quot;Format email tidak valid (contoh: nama@email.com).&quot;</td><td></td><td></td></tr>
+<tr><td>TC 1.3</td><td>Pengguna mendaftarkan kata sandi kurang dari 6 karakter</td><td>Pengguna berada di halaman <code>/register</code></td><td>1. Isi nama dan email valid<br>2. Isi kata sandi &lt; 6 karakter<br>3. Klik tombol Daftar</td><td>nama: Budi<br>email: budi@example.com<br>password: 12345</td><td>Registrasi gagal; muncul pesan error &quot;Kata sandi harus terdiri dari minimal 6 karakter.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 1.4</td><td>Pengguna mendaftar dengan email yang sudah terdaftar</td><td>Email sudah ada di database <code>Users</code></td><td>1. Isi nama, email yang sudah terdaftar, dan password valid<br>2. Klik tombol Daftar</td><td>email: okto@gmail.com<br>password: password123</td><td>Registrasi ditolak server (HTTP 400); muncul pesan &quot;Email sudah terdaftar. Gunakan email lain.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 1.5 (Happy Path)</td><td>Registrasi akun baru valid dan munculnya Modal Setup Kontak Darurat</td><td>Pengguna berada di halaman <code>/register</code></td><td>1. Isi nama, email baru, dan password &gt;= 6 karakter<br>2. Klik tombol Daftar</td><td>nama: Ibu Sari<br>email: sari@example.com<br>password: password123</td><td>Akun tersimpan di database, sesi login dibuat, dan <strong>Modal Setup Kontak Darurat WhatsApp</strong> langsung terbuka di awal pasca-registrasi.</td><td></td><td></td></tr>
+<tr><td>TC 1.6 (Happy Path)</td><td>Mengisi dan menyimpan 1 atau lebih kontak darurat pada modal registrasi</td><td>Modal Setup Kontak Darurat terbuka pasca-registrasi</td><td>1. Isi Nama Kontak &amp; Nomor WhatsApp valid<br>2. (Opsional) Klik &quot;+ Tambah Nomor WhatsApp Lain&quot; dan isi nomor kedua<br>3. Klik &quot;Simpan Kontak Darurat &amp; Lanjutkan&quot;</td><td>Kontak 1: Bpk. Budi / +6281234567890<br>Kontak 2: Ibu Sari / +6285612345678</td><td>Kontak darurat tersimpan ke database (<code>User.emergencyContacts</code>) &amp; <code>localStorage</code>, modal tertutup, dan pengguna diarahkan ke <code>/select-device</code>.</td><td></td><td></td></tr>
+<tr><td>TC 1.7</td><td>Melewati setup kontak darurat saat registrasi (&quot;Isi Nanti&quot;)</td><td>Modal Setup Kontak Darurat terbuka pasca-registrasi</td><td>1. Klik tombol &quot;Isi Nanti (Akan Diminta Saat Login Berikutnya)&quot;</td><td>-</td><td>Modal tertutup dan pengguna masuk ke <code>/select-device</code>; akun tetap berstatus belum memiliki kontak darurat sehingga akan memicu popup peringatan pada login berikutnya.</td><td></td><td></td></tr>
+<tr><td>TC 1.8</td><td>Mengaktifkan toggle &quot;Mode Tampilan Sederhana&quot; saat registrasi</td><td>Pengguna berada di halaman <code>/register</code></td><td>1. Aktifkan switch &quot;Mode Tampilan Sederhana&quot;<br>2. Selesaikan registrasi</td><td>cs_simple_mode: true</td><td>Preferensi Mode Sederhana tersimpan (<code>cs_simple_mode = true</code>) dan langsung diterapkan saat masuk ke <code>/select-device</code> dan <code>/dashboard</code>.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>2. Autentikasi Login &amp; Popup Peringatan Wajib Kontak Darurat (`/login`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 2.1</td><td>Login dengan email dan/atau kata sandi kosong</td><td>Pengguna berada di halaman <code>/login</code></td><td>1. Kosongkan email dan password<br>2. Klik &quot;Masuk ke Dashboard&quot;</td><td>-</td><td>Login gagal; muncul pesan error &quot;Harap lengkapi email dan kata sandi Anda.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 2.2</td><td>Login dengan format email tidak valid</td><td>Pengguna berada di halaman <code>/login</code></td><td>1. Masukkan email tanpa <code>@</code><br>2. Masukkan password<br>3. Klik &quot;Masuk ke Dashboard&quot;</td><td>email: oktogmail.com<br>password: password123</td><td>Login gagal; muncul pesan &quot;Format email tidak valid (contoh: nama@email.com).&quot;</td><td></td><td></td></tr>
+<tr><td>TC 2.3</td><td>Login dengan kata sandi salah atau akun tidak terdaftar</td><td>Pengguna berada di halaman <code>/login</code></td><td>1. Masukkan email terdaftar dengan password salah<br>2. Klik &quot;Masuk ke Dashboard&quot;</td><td>email: okto@gmail.com<br>password: salahpassword</td><td>Login ditolak (HTTP 400); muncul pesan &quot;Email atau password salah.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 2.4 (Happy Path)</td><td>Login berhasil untuk akun yang sudah memiliki kontak darurat</td><td>Akun sudah menyimpan minimal 1 nomor WA darurat</td><td>1. Masukkan email &amp; password benar<br>2. Klik &quot;Masuk ke Dashboard&quot;</td><td>email: sari@example.com<br>password: password123</td><td>Login berhasil, token &amp; kontak darurat tersinkronisasi, pengguna langsung masuk <code>/select-device</code> tanpa popup warning kontak darurat.</td><td></td><td></td></tr>
+<tr><td>TC 2.5</td><td>Login untuk akun yang belum mengisi kontak darurat memicu popup warning wajib</td><td>Akun terdaftar namun belum memiliki kontak darurat</td><td>1. Login dengan akun tanpa kontak darurat<br>2. Amati layar saat masuk <code>/select-device</code></td><td>email: userbaru@example.com<br>password: password123</td><td>Muncul <strong>Popup Peringatan Wajib</strong> (&quot;Kontak Darurat WhatsApp Belum Diisi&quot;) tanpa tombol tutup/lewati; popup tetap muncul tiap kali login sampai minimal 1 kontak darurat diisi &amp; disimpan.</td><td></td><td></td></tr>
+<tr><td>TC 2.6</td><td>Validasi nomor WhatsApp tidak valid pada popup peringatan wajib</td><td>Popup peringatan kontak darurat sedang terbuka</td><td>1. Kosongkan nomor atau isi &lt; 8 digit angka<br>2. Klik &quot;Simpan Kontak Darurat &amp; Lanjutkan&quot;</td><td>phone: 08123</td><td>Penyimpanan ditolak; muncul pesan error validasi minimal 8 digit angka dan popup tetap terbuka.</td><td></td><td></td></tr>
+<tr><td>TC 2.7</td><td>Akses paksa halaman terproteksi tanpa login (Route Guard)</td><td>Pengguna belum login (sesi kosong)</td><td>1. Ketik langsung <code>/select-device</code>, <code>/onboarding</code>, <code>/dashboard</code>, <code>/settings</code>, atau <code>/profile</code> di address bar</td><td>-</td><td><code>UserGuard</code>/<code>OnboardingGuard</code> memblokir akses dan mengalihkan otomatis ke <code>/login</code>.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>3. Halaman Pilih Perangkat, Penautan &amp; Pemesanan Alat Baru (`/select-device`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 3.1 (Happy Path)</td><td>Penautan perangkat otomatis via QR Code</td><td>Perangkat sudah didaftarkan Admin khusus untuk email pengguna</td><td>1. Buka URL <code>/login?device=CS-DAPUR-01</code><br>2. Lakukan login dengan email pemilik yang sesuai</td><td>device: CS-DAPUR-01<br>email: okto@gmail.com</td><td>Perangkat <code>CS-DAPUR-01</code> otomatis terverifikasi/tertaut dan tampil pada daftar perangkat akun di <code>/select-device</code>.</td><td></td><td></td></tr>
+<tr><td>TC 3.2</td><td>Penautan manual kode alat yang belum didaftarkan atau milik akun lain</td><td>Pengguna berada di <code>/select-device</code></td><td>1. Klik &quot;+ Tautkan Alat&quot;<br>2. Masukkan Device ID milik akun lain / belum terdaftar<br>3. Klik &quot;Simpan &amp; Tautkan Alat&quot;</td><td>deviceId: CS-DEV-999</td><td>Penautan ditolak (HTTP 403/404); muncul pesan error keamanan bahwa alat bukan milik akun tersebut.</td><td></td><td></td></tr>
+<tr><td>TC 3.3 (Happy Path)</td><td>Pemesanan 1 unit alat baru dengan request nama khusus</td><td>Pengguna berada di <code>/select-device</code></td><td>1. Klik &quot;Pesan Alat&quot;<br>2. Biarkan Jumlah Unit = 1<br>3. Isi Request Nama alat &amp; catatan<br>4. Klik &quot;Lanjutkan Pesanan ke WhatsApp Admin&quot;</td><td>qty: 1<br>nama: CS-DAPUR-SARI<br>catatan: Jl. Merdeka No. 10</td><td>Pesanan tersimpan ke backend (<code>POST /api/device-orders</code>) dengan status <code>pending</code>, muncul notifikasi sukses &amp; banner &quot;Menunggu ACC Admin&quot;, serta tab WhatsApp Admin terbuka dengan rincian pesanan.</td><td></td><td></td></tr>
+<tr><td>TC 3.4 (Happy Path)</td><td>Pemesanan multi-unit alat (2+ unit) dengan isian nama dinamis</td><td>Pengguna berada di <code>/select-device</code></td><td>1. Klik &quot;Pesan Alat&quot;<br>2. Tambah Jumlah Unit menjadi 3 (klik tombol <code>+</code>)<br>3. Isi Alat #1 &amp; Alat #3 dengan nama custom, kosongkan Alat #2<br>4. Klik &quot;Lanjutkan Pesanan ke WhatsApp Admin&quot;</td><td>qty: 3<br>Alat #1: CS-DAPUR-01<br>Alat #2: (kosong)<br>Alat #3: CS-GARASI-03</td><td>Muncul tepat 3 baris input (<code>Alat #1</code>, <code>Alat #2</code>, <code>Alat #3</code>) dengan placeholder contoh data singkat (<code>CS-DAPUR-01</code>, dst.). Ketiga pesanan tersimpan ke backend dan rincian per unit terkirim ke pesan WhatsApp.</td><td></td><td></td></tr>
+<tr><td>TC 3.5</td><td>Validasi request nama duplikat atau sudah digunakan perangkat lain</td><td>Modal Pesan Alat terbuka dengan qty &gt;= 2</td><td>1. Masukkan nama sama pada Alat #1 dan Alat #2 (atau nama Device ID yang sudah terdaftar)<br>2. Klik submit</td><td>Alat #1: CS-DAPUR-01<br>Alat #2: CS-DAPUR-01</td><td>Submit diblokir dengan pesan error inline bahwa nama alat tidak boleh sama / sudah digunakan.</td><td></td><td></td></tr>
+<tr><td>TC 3.6</td><td>Tampilan status pesanan menunggu ACC Admin (belum aktif)</td><td>Pengguna baru saja memesan alat yang belum di-ACC Admin</td><td>1. Lihat halaman <code>/select-device</code> setelah menutup modal pemesanan</td><td>-</td><td>Muncul kotak informasi kuning berisi daftar alat berstatus <code>Belum di-ACC</code>; alat tersebut belum masuk daftar perangkat aktif yang dapat dipilih ke Dashboard sebelum di-ACC Admin.</td><td></td><td></td></tr>
+<tr><td>TC 3.7</td><td>Penggantian Mode Sederhana (ON/OFF) di halaman Pilih Alat</td><td>Pengguna berada di <code>/select-device</code></td><td>1. Klik tombol &quot;Mode Sederhana: OFF/ON&quot; di navbar atas</td><td>-</td><td>Tampilan langsung berubah antara mode kartu ruangan ramah pemula dan mode detail teknis (dengan kode ID &amp; tautan Edit Ruangan).</td><td></td><td></td></tr>
+<tr><td>TC 3.8 (Happy Path)</td><td>Memilih perangkat aktif dan lanjut ke Onboarding atau Dashboard</td><td>Pengguna memiliki perangkat aktif</td><td>1. Centang 1 atau lebih perangkat<br>2. Klik &quot;Lanjutkan ke Pemantauan&quot;</td><td>-</td><td>Jika ada perangkat terpilih yang belum onboarding, diarahkan ke <code>/onboarding</code> dengan antrean <code>cs_pending_onboarding_devices</code>; jika semua sudah onboarding, langsung masuk ke <code>/dashboard</code>.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>4. Onboarding Pengaturan Ruangan - Form Scrollable &amp; Multi-Device Side-by-Side (`/onboarding`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 4.1</td><td>Tampilan form onboarding vertikal scrollable tanpa pengisian kontak darurat</td><td>Pengguna memilih 1 perangkat belum onboarding</td><td>1. Masuk ke <code>/onboarding</code><br>2. Scroll dari atas ke bawah</td><td>-</td><td>Seluruh 6 pertanyaan ruangan (Lokasi, Sirkulasi, Jumlah Orang, Sumber Gas/Asap, Luas Ruangan, APAR/Alarm) tampil dalam satu halaman form vertikal scrollable; tidak ada kolom pengisian kontak darurat.</td><td></td><td></td></tr>
+<tr><td>TC 4.2</td><td>Validasi form onboarding jika masih ada pertanyaan belum dijawab</td><td>Pengguna berada di <code>/onboarding</code></td><td>1. Jawab hanya sebagian pertanyaan (misal 3 dari 6)<br>2. Klik &quot;Lihat Ringkasan &amp; Simpan&quot;</td><td>-</td><td>Muncul pesan error menyebutkan pertanyaan yang belum diisi dan halaman otomatis scroll menuju kartu pertanyaan tersebut.</td><td></td><td></td></tr>
+<tr><td>TC 4.3 (Happy Path)</td><td>Memilih opsi &quot;Lainnya (Tulis Sendiri)&quot; pada pertanyaan onboarding</td><td>Pengguna berada di <code>/onboarding</code></td><td>1. Klik opsi &quot;Lainnya (Tulis Sendiri)&quot; pada Lokasi / Luas Ruangan<br>2. Ketik jawaban custom</td><td>custom: Garasi Belakang</td><td>Kolom input teks muncul inline di dalam kartu pertanyaan, nilai tersimpan, dan penghitung progres bertambah.</td><td></td><td></td></tr>
+<tr><td>TC 4.4 (Happy Path)</td><td>Menyelesaikan onboarding 1 perangkat dan melihat Ringkasan AI</td><td>Seluruh 6 pertanyaan terjawab</td><td>1. Klik &quot;Lihat Ringkasan &amp; Simpan&quot;<br>2. Periksa Analisis CarbonSense AI &amp; badge sensitivitas<br>3. Klik &quot;Simpan &amp; Masuk ke Dashboard&quot;</td><td>-</td><td>Ringkasan ruangan dan analisis AI tampil (tanpa blok kontak darurat), profil ruangan perangkat tersimpan di <code>localStorage</code>, dan pengguna diarahkan ke <code>/dashboard</code>.</td><td></td><td></td></tr>
+<tr><td>TC 4.5 (Happy Path - Desktop)</td><td>Onboarding 2 atau 3 perangkat secara side-by-side di Desktop</td><td>Layar desktop (<code>&gt;= 1024px</code>), user memilih 2 atau 3 perangkat belum onboarding</td><td>1. Pilih 3 perangkat belum onboarding di <code>/select-device</code><br>2. Klik Lanjutkan</td><td>devices: 3 unit</td><td>Halaman <code>/onboarding</code> menampilkan <strong>3 form berdampingan (side-by-side)</strong> dalam grid 3 kolom, masing-masing memiliki header Device ID &amp; progres <code>X/6</code>; tombol simpan menampilkan ringkasan 3 alat berdampingan lalu menyimpan ketiganya sekaligus.</td><td></td><td></td></tr>
+<tr><td>TC 4.6 (Happy Path - Desktop Batch &gt; 3)</td><td>Onboarding 4 perangkat atau lebih di Desktop (Batch maks. 3 alat)</td><td>Layar desktop (<code>&gt;= 1024px</code>), user memilih 4 atau 5 perangkat belum onboarding</td><td>1. Pilih 5 perangkat belum onboarding<br>2. Isi 3 form side-by-side pada Batch 1 lalu simpan<br>3. Lanjutkan mengisi 2 form side-by-side pada Batch 2 lalu simpan</td><td>devices: 5 unit</td><td>Batch 1 menampilkan maksimal 3 form side-by-side (indikator <code>Alat 1-3 dari 5</code> &amp; <code>+2 alat berikutnya</code>). Setelah Batch 1 disimpan, otomatis berlanjut ke Batch 2 (2 form side-by-side <code>Alat 4-5 dari 5</code>), lalu masuk <code>/dashboard</code> setelah tuntas.</td><td></td><td></td></tr>
+<tr><td>TC 4.7 (Happy Path - Mobile)</td><td>Onboarding multi-perangkat di layar Mobile (tanpa side-by-side)</td><td>Layar mobile (<code>&lt; 1024px</code>), user memilih &gt;= 2 perangkat belum onboarding</td><td>1. Pilih 3 perangkat belum onboarding pada viewport mobile<br>2. Selesaikan alat #1, lalu lanjut ke alat #2 dan #3</td><td>viewport: 390x844<br>devices: 3 unit</td><td>Tampil hanya <strong>1 form perangkat per halaman</strong> (<code>Alat 1 dari 3</code>, tidak ada side-by-side); setelah disimpan, otomatis berlanjut ke alat berikutnya satu per satu hingga tuntas ke <code>/dashboard</code>.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>5. Dashboard Pemantauan Real-Time, Grafik Historis &amp; Mode Tampilan (`/dashboard`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 5.1 (Happy Path)</td><td>Pemantauan real-time PPM &amp; pembaruan grafik default mode Live</td><td>Perangkat aktif / mengirim telemetri ke Firebase RTDB</td><td>1. Buka <code>/dashboard</code><br>2. Jalankan perangkat ESP32 atau kirim data PPM baru secara berkala</td><td>PPM: 320 -&gt; 450 -&gt; 510</td><td>Filter grafik default aktif di <strong>Live</strong>; nilai gauge PPM, garis grafik real-time (tanpa lag animasi), dan tabel log langsung diperbarui setiap data baru masuk.</td><td></td><td></td></tr>
+<tr><td>TC 5.2 (Happy Path)</td><td>Penggantian filter rentang waktu grafik &amp; batas jumlah titik</td><td>Pengguna berada di <code>/dashboard</code> dengan data telemetri</td><td>1. Ubah tab filter antara <code>Live</code>, <code>1 Jam</code>, <code>24 Jam / Tanggal</code>, dan <code>Kustom</code><br>2. Ubah dropdown titik (<code>5</code>, <code>10</code>, <code>20</code>, <code>50</code>, <code>100 Titik</code>)</td><td>-</td><td>Grafik tetap menggambar garis kontinu dari data pada rentang terpilih (tidak kolaps menjadi 1 titik kosong) dan titik terbaru tidak terbuang.</td><td></td><td></td></tr>
+<tr><td>TC 5.3 (Happy Path)</td><td>Navigasi tanggal historis &amp; tampilan kosong pada tanggal tanpa data</td><td>Filter aktif pada <code>24 Jam / Tanggal</code></td><td>1. Klik &quot;&lt;- Kemarin&quot;, pilih tanggal tertentu via DatePicker, lalu klik &quot;Besok -&gt;&quot;<br>2. Pilih tanggal yang belum memiliki rekaman</td><td>tanggal kosong: 2025-01-01</td><td>Grafik &amp; tabel menampilkan data sesuai tanggal terpilih; pada tanggal tanpa data muncul ilustrasi kosong &quot;Belum Ada Riwayat Data&quot;.</td><td></td><td></td></tr>
+<tr><td>TC 5.4 (Happy Path)</td><td>Grafik layar penuh (Fullscreen) &amp; perpindahan antar-perangkat aktif</td><td>Pengguna memilih &gt;= 2 perangkat aktif</td><td>1. Klik ikon Fullscreen pada kartu grafik lalu tutup<br>2. Pilih perangkat lain dari daftar/switcher perangkat di Dashboard</td><td>-</td><td>Modal grafik fullscreen tampil responsif dengan jumlah titik akurat; pergantian perangkat langsung memuat profil ruangan, PPM, grafik, dan log milik perangkat tersebut.</td><td></td><td></td></tr>
+<tr><td>TC 5.5 (Happy Path)</td><td>Penggantian antara Mode Detail dan Mode Sederhana (Simple Mode)</td><td>Pengguna berada di <code>/dashboard</code></td><td>1. Klik tombol toggle &quot;Mode Sederhana&quot; di header</td><td>-</td><td>Tampilan beralih mulus antara mode sederhana (indikator besar mudah dibaca awam) dan mode detail (grafik, AI chat, tabel log lengkap).</td><td></td><td></td></tr>
+</tbody></table>
+<h2>6. Deteksi Offline, Reaktivasi &amp; Peringatan Bahaya Darurat (`/dashboard`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 6.1</td><td>Deteksi perangkat Offline dan popup panduan reaktivasi otomatis</td><td>Perangkat mati / status Offline atau tidak ada update &gt; 5 menit</td><td>1. Putuskan koneksi perangkat / ubah status ke <code>Offline</code></td><td>status: Offline</td><td>Indikator berubah menjadi Offline dan popup panduan langkah reaktivasi perangkat otomatis terbuka.</td><td></td><td></td></tr>
+<tr><td>TC 6.2 (Happy Path)</td><td>Menyelesaikan panduan reaktivasi &amp; pemulihan status Online otomatis</td><td>Popup panduan reaktivasi terbuka &amp; perangkat Offline</td><td>1. Lanjutkan langkah panduan hingga selesai dan tutup popup<br>2. Nyalakan perangkat / kirim data PPM baru ke Firebase</td><td>PPM: 380</td><td>Popup tertutup bersih; begitu data PPM/ping baru masuk dari Firebase, status langsung pulih otomatis ke <code>Online</code> (hijau) dan telemetri berjalan normal.</td><td></td><td></td></tr>
+<tr><td>TC 6.3 (Happy Path)</td><td>Peringatan Bahaya Kritis saat kadar gas melebihi ambang (&gt; 1200 PPM)</td><td>Perangkat sedang Online di <code>/dashboard</code></td><td>1. Kirim pembacaan sensor &gt; 1200 PPM ke perangkat aktif</td><td>PPM: 1350</td><td>Modal peringatan darurat kontras tinggi langsung muncul disertai instruksi evakuasi AI, hitung mundur 60 detik, dan tombol aksi cepat WhatsApp ke kontak darurat.</td><td></td><td></td></tr>
+<tr><td>TC 6.4 (Happy Path)</td><td>Pengiriman peringatan darurat otomatis ke WhatsApp setelah 60 detik</td><td>Modal bahaya kritis terbuka &amp; tidak ada penurunan gas selama 60 detik</td><td>1. Tunggu hitung mundur 60 detik selesai (atau klik tombol kirim WhatsApp darurat)</td><td>kontak akun: +6281234567890</td><td>Sistem memanggil endpoint <code>/api/whatsapp/emergency</code> untuk mengirim notifikasi darurat ke seluruh kontak darurat terdaftar pada akun serta mencatat log peringatan di riwayat.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>7. Asisten Chat AI &amp; Riwayat Percakapan (`/dashboard`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 7.1</td><td>AI menolak memberikan angka PPM palsu saat sensor sedang Offline</td><td>Perangkat berstatus Offline</td><td>1. Buka chat CarbonSense AI<br>2. Kirim pertanyaan: &quot;Berapa kadar PPM ruangan saya sekarang?&quot;</td><td>pertanyaan: Berapa kadar PPM ruangan saya sekarang?</td><td>AI menyatakan bahwa perangkat sedang offline sehingga kadar PPM tidak tersedia dan menyarankan langkah aktivasi ulang (tidak berhalusinasi angka).</td><td></td><td></td></tr>
+<tr><td>TC 7.2 (Happy Path)</td><td>AI memahami konteks ruangan &amp; ingatan percakapan (chat memory)</td><td>Perangkat Online &amp; chat terbuka</td><td>1. Kirim pesan tentang kondisi dapur/alat<br>2. Ajukan pertanyaan lanjutan merujuk pesan sebelumnya</td><td>pesan 1: Kompor saya dekat jendela<br>pesan 2: Apa saran keamanan untuk posisi tadi?</td><td>AI merespons secara kontekstual sesuai profil ruangan dan riwayat chat sebelumnya dalam bahasa Indonesia yang ringkas.</td><td></td><td></td></tr>
+<tr><td>TC 7.3 (Happy Path)</td><td>AI memberikan panduan aktivasi perangkat IoT CarbonSense</td><td>Pengguna berada di panel Chat AI</td><td>1. Kirim pertanyaan: &quot;Bagaimana cara menyalakan alat CarbonSense dari awal?&quot;</td><td>-</td><td>AI menjawab langkah terstruktur (sambung daya, WiFi <code>CarbonSense-AP</code>, kalibrasi awal, penautan perangkat, hingga pemantauan di Dashboard).</td><td></td><td></td></tr>
+<tr><td>TC 7.4</td><td>Chat layar penuh, sesi obrolan baru &amp; fallback saat API AI timeout</td><td>Pengguna berada di <code>/dashboard</code></td><td>1. Buka mode Fullscreen Chat dan klik &quot;Obrolan Baru&quot;<br>2. Simulasikan koneksi DeepSeek timeout</td><td>-</td><td>Sesi chat sebelumnya tersimpan di sidebar riwayat, chat baru terbuka bersih, dan jika API DeepSeek gagal/timeout sistem tetap menampilkan analisis fallback tanpa crash.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>8. Tabel Log Catatan &amp; Ekspor Laporan Keselamatan (`/dashboard`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 8.1 (Happy Path)</td><td>Verifikasi tabel Catatan Rutin Udara &amp; tab Log Peringatan</td><td>Data telemetri &amp; alert tercatat di Dashboard</td><td>1. Periksa tabel &quot;Catatan Rutin Udara&quot;<br>2. Klik tab &quot;Log Peringatan / Alert&quot;</td><td>-</td><td>Tabel menampilkan rekaman waktu, PPM, dan status terbaru (urut terbaru di atas) sesuai filter waktu aktif; tab alert menampilkan catatan insiden peringatan.</td><td></td><td></td></tr>
+<tr><td>TC 8.2 (Happy Path)</td><td>Mengunduh laporan rekam jejak keselamatan format Excel dan PDF</td><td>Terdapat data pada tabel log</td><td>1. Klik tombol ekspor <strong>Excel (XLSX)</strong><br>2. Klik tombol ekspor <strong>PDF</strong></td><td>-</td><td>File <code>.xlsx</code> dan <code>.pdf</code> berisi rekam jejak telemetri berhasil diunduh ke perangkat pengguna dengan data yang sesuai tabel.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>9. Pengaturan Kondisi Ruangan per Perangkat (`/settings`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 9.1 (Happy Path)</td><td>Memuat profil ruangan tersimpan &amp; memilih perangkat yang diatur</td><td>Pengguna membuka <code>/settings</code></td><td>1. Buka <code>/settings</code> dari Dashboard<br>2. Ganti pilihan perangkat jika memiliki &gt; 1 alat</td><td>-</td><td>Seluruh jawaban ruangan terisi otomatis sesuai konfigurasi terakhir perangkat terpilih.</td><td></td><td></td></tr>
+<tr><td>TC 9.2 (Happy Path)</td><td>Mengubah parameter ruangan &amp; memicu mode sensitivitas tinggi</td><td>Pengguna berada di <code>/settings</code></td><td>1. Ubah sirkulasi ke &quot;Ruangan Tertutup Ber-AC&quot; atau tambah polutan &quot;Kompor Gas / Tabung LPG&quot;<br>2. Klik &quot;Simpan Perubahan&quot;</td><td>sirkulasi: Ruangan Tertutup Ber-AC</td><td>Perubahan tersimpan untuk perangkat terpilih, indikator beralih ke sensitivitas tinggi, dan muncul notifikasi berhasil disimpan.</td><td></td><td></td></tr>
+<tr><td>TC 9.3</td><td>Ringkasan kontak darurat terpusat di <code>/settings</code> mengarah ke <code>/profile</code></td><td>Pengguna berada di <code>/settings</code></td><td>1. Scroll ke kartu &quot;Kontak WhatsApp Darurat Akun&quot;<br>2. Klik tautan &quot;Ubah di Profil Akun &amp; Keamanan -&gt;&quot;</td><td>-</td><td>Kartu hanya menampilkan ringkasan read-only (tidak menimpa kontak akun saat menyimpan pengaturan ruangan) dan tautan mengarahkan langsung ke <code>/profile</code>.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>10. Profil Akun, Keamanan &amp; Pengelolaan Kontak Darurat WhatsApp (`/profile`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 10.1</td><td>Validasi ubah profil dengan kolom nama kosong</td><td>Pengguna berada di <code>/profile</code></td><td>1. Kosongkan kolom &quot;Nama Lengkap / Nama Usaha&quot;<br>2. Klik &quot;Simpan Perubahan Profil&quot;</td><td>username: (kosong)</td><td>Penyimpanan ditolak; muncul pesan error &quot;Nama Lengkap / Username tidak boleh kosong.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 10.2 (Happy Path)</td><td>Memperbarui Nama Lengkap / Nama Usaha</td><td>Pengguna berada di <code>/profile</code></td><td>1. Ubah nama menjadi nama baru yang valid<br>2. Klik &quot;Simpan Perubahan Profil&quot;</td><td>username: Okto Bagas</td><td>Nama diperbarui di database (<code>PUT /api/users/profile</code>) dan <code>localStorage</code>, muncul notifikasi sukses, dan langsung tampil di Dashboard.</td><td></td><td></td></tr>
+<tr><td>TC 10.3 (Happy Path)</td><td>Menambah, mengubah, atau menghapus Kontak Darurat WhatsApp di Profil</td><td>Pengguna berada di <code>/profile</code></td><td>1. Ubah nama/nomor kontak yang ada atau klik &quot;+ Tambah Nomor WhatsApp Lain&quot;<br>2. (Opsional) Klik &quot;Hapus&quot; pada baris tambahan<br>3. Klik &quot;Simpan Kontak Darurat&quot;</td><td>Kontak 1: Bpk. Budi / +6281299998888<br>Kontak 2: Ibu Sari / +6285711112222</td><td>Kontak darurat tersimpan ke database (<code>PUT /api/users/emergency-contacts</code>) &amp; <code>localStorage</code>, muncul notifikasi sukses, dan langsung aktif digunakan pada fitur darurat di <code>/dashboard</code>.</td><td></td><td></td></tr>
+<tr><td>TC 10.4</td><td>Validasi simpan kontak darurat tanpa nomor WhatsApp valid</td><td>Pengguna berada di <code>/profile</code></td><td>1. Kosongkan nomor WhatsApp atau isi &lt; 8 digit<br>2. Klik &quot;Simpan Kontak Darurat&quot;</td><td>phone: 1234</td><td>Penyimpanan ditolak; muncul pesan error validasi minimal 1 nomor WhatsApp valid (&gt;= 8 digit).</td><td></td><td></td></tr>
+<tr><td>TC 10.5</td><td>Validasi ubah kata sandi (password lama salah / terlalu pendek / tidak cocok)</td><td>Pengguna berada di <code>/profile</code></td><td>1. Masukkan password lama salah, atau password baru &lt; 5 karakter, atau konfirmasi berbeda<br>2. Klik &quot;Simpan Kata Sandi Baru&quot;</td><td>oldPassword: salah<br>newPassword: baru123</td><td>Pembaruan ditolak dengan pesan error sesuai kasus (password lama salah / minimal 5 karakter / konfirmasi tidak cocok).</td><td></td><td></td></tr>
+<tr><td>TC 10.6 (Happy Path)</td><td>Berhasil mengubah kata sandi akun</td><td>Pengguna berada di <code>/profile</code></td><td>1. Masukkan password lama benar, password baru valid, dan konfirmasi sama<br>2. Klik &quot;Simpan Kata Sandi Baru&quot;<br>3. Logout dan login ulang dengan password baru</td><td>oldPassword: password123<br>newPassword: password456</td><td>Password berhasil diperbarui di database (<code>PUT /api/users/password</code>), muncul notifikasi sukses, dan login berikutnya berhasil memakai password baru.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>11. Portal Autentikasi Admin (`/admin`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 11.1</td><td>Login admin dengan ID Admin dan/atau password kosong</td><td>Pengguna berada di <code>/admin</code></td><td>1. Kosongkan input ID Admin &amp; kata sandi<br>2. Klik &quot;Masuk ke Dashboard Admin&quot;</td><td>-</td><td>Login gagal; muncul pesan error &quot;Harap lengkapi ID Admin dan kata sandi.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 11.2</td><td>Login admin dengan kredensial salah</td><td>Pengguna berada di <code>/admin</code></td><td>1. Isi Admin ID atau password salah<br>2. Klik &quot;Masuk ke Dashboard Admin&quot;</td><td>email: admin_salah<br>password: salah123</td><td>Login ditolak (HTTP 401); muncul pesan error &quot;Admin ID atau Password salah.&quot;</td><td></td><td></td></tr>
+<tr><td>TC 11.3 (Happy Path)</td><td>Login admin dengan kredensial benar</td><td>Pengguna berada di <code>/admin</code></td><td>1. Masukkan <code>ADMIN_ID</code> dan <code>ADMIN_PASSWORD</code> sesuai konfigurasi server<br>2. Klik &quot;Masuk ke Dashboard Admin&quot;</td><td>email: (ADMIN_ID)<br>password: (ADMIN_PASSWORD)</td><td>Login berhasil, token JWT role <code>admin</code> tersimpan di <code>localStorage</code>, dan diarahkan ke <code>/admin/dashboard</code>.</td><td></td><td></td></tr>
+<tr><td>TC 11.4</td><td>Akses langsung <code>/admin/dashboard</code> tanpa token admin valid</td><td>Belum login admin atau token dimanipulasi</td><td>1. Akses langsung URL <code>/admin/dashboard</code></td><td>-</td><td><code>AdminGuard</code> menolak akses, membersihkan token invalid, dan mengalihkan ke <code>/admin</code>.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>12. Admin Dashboard - Manajemen Perangkat, Pesanan Masuk (ACC Inline) &amp; Status Live (`/admin/dashboard`)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 12.1 (Happy Path)</td><td>Admin mendaftarkan perangkat IoT baru (Auto ID / Custom ID + kunci pemilik)</td><td>Admin berada di <code>/admin/dashboard</code></td><td>1. Klik &quot;+ Tambah Device&quot;<br>2. Gunakan Auto ID (<code>CS-DEV-xxx</code>) atau ubah Custom ID<br>3. Pilih user pemilik (opsional) &amp; status awal<br>4. Klik &quot;Simpan Device &amp; Tampilkan QR&quot;</td><td>ID: CS-DAPUR-OKTO<br>user: okto@gmail.com</td><td>Perangkat tersimpan di SQL, tersinkron ke Firebase RTDB, terkunci eksklusif ke email pemilik, dan modal QR Code perangkat langsung muncul.</td><td></td><td></td></tr>
+<tr><td>TC 12.2 (Happy Path)</td><td>Admin melihat dan menyalin Source Code Firmware ESP32 (<code>.ino</code>)</td><td>Admin berada di tab Daftar Perangkat</td><td>1. Klik ikon Code (<code>&lt;/&gt;</code>) pada baris perangkat<br>2. Klik tombol &quot;Salin Kode&quot;</td><td>-</td><td>Modal source code <code>.ino</code> menampilkan kode dengan <code>DEVICE_NAME</code> dan <code>USER_EMAIL</code> terisi otomatis; klik salin menyalin seluruh kode ke clipboard dengan status &quot;Tersalin!&quot;.</td><td></td><td></td></tr>
+<tr><td>TC 12.3 (Happy Path)</td><td>Admin mengedit detail perangkat (rename ID, ubah pemilik/unbind, status, PPM)</td><td>Admin berada di tab Daftar Perangkat</td><td>1. Klik ikon Edit (pensil)<br>2. Ubah Device ID, pemilik, status, atau PPM<br>3. Klik &quot;Simpan Perubahan&quot;</td><td>newId: CS-DAPUR-OKTO-EDITED</td><td>Perubahan tersinkronisasi di tabel <code>Devices</code>, <code>TelemetryLogs</code>, dan cabang node Firebase RTDB (node lama dihapus, node baru dibuat).</td><td></td><td></td></tr>
+<tr><td>TC 12.4 (Happy Path)</td><td>Admin menghapus perangkat dari sistem</td><td>Admin berada di tab Daftar Perangkat</td><td>1. Klik ikon Hapus (tempat sampah)<br>2. Konfirmasi penghapusan</td><td>-</td><td>Perangkat terhapus permanen dari database SQL dan cabang Firebase RTDB serta hilang dari daftar.</td><td></td><td></td></tr>
+<tr><td>TC 12.5 (Happy Path)</td><td>Pemantauan pesanan alat baru pada tab Daftar Pengguna Terdaftar (Warning Text Inline)</td><td>User telah mengirim pesanan alat (1 atau multi-unit, sebagian diisi nama &amp; sebagian dikosongkan)</td><td>1. Buka <code>/admin/dashboard</code><br>2. Perhatikan badge kuning pada kartu &quot;Pengguna Terdaftar&quot;<br>3. Klik kartu &quot;Pengguna Terdaftar&quot;</td><td>-</td><td>Pengguna pemesan muncul di urutan teratas dengan <strong>warning text inline (tanpa membuka modal)</strong> yang menyatakan ada alat dipesan namun belum di-ACC, lengkap dengan nama request user dan preview default <code>CS-DEV-xxx</code> untuk yang kosong.</td><td></td><td></td></tr>
+<tr><td>TC 12.6 (Happy Path)</td><td>Admin meng-ACC pesanan (satuan atau &quot;ACC Semua&quot;) secara inline tanpa modal</td><td>Terdapat pesanan pending pada baris pengguna di tab Pengguna Terdaftar</td><td>1. Klik tombol hijau <strong>ACC</strong> pada salah satu item, atau klik <strong>ACC Semua</strong><br>2. Amati perubahan di tabel Pengguna Terdaftar, Daftar Perangkat, dan akun user</td><td>Order 1: CS-DAPUR-01<br>Order 2: (kosong)</td><td>Tanpa membuka modal, pesanan langsung disetujui: Order 1 terdaftar sebagai <code>CS-DAPUR-01</code>, Order 2 otomatis terdaftar sebagai <code>CS-DEV-xxx</code>, tersinkron ke Firebase RTDB, notifikasi sukses inline tampil, dan perangkat langsung muncul di <code>/select-device</code> akun pemesan.</td><td></td><td></td></tr>
+<tr><td>TC 12.7</td><td>Admin menolak pesanan alat secara inline (tombol Tolak)</td><td>Terdapat pesanan pending pada baris pengguna</td><td>1. Klik tombol merah <strong>X (Tolak)</strong> pada item pesanan</td><td>-</td><td>Tanpa membuka modal, status pesanan berubah menjadi <code>rejected</code>, hilang dari antrean pending, dan tidak membuat perangkat baru di database.</td><td></td><td></td></tr>
+<tr><td>TC 12.8 (Happy Path)</td><td>Konsistensi status Online / Offline / Warning antar-tab Admin</td><td>Terdapat perangkat offline lama (dengan data lama di Firebase) dan perangkat aktif live</td><td>1. Bandingkan status perangkat di tab &quot;Total Perangkat Terdaftar&quot; dan tab &quot;Pengguna Terdaftar&quot;<br>2. Nyalakan 1 alat ESP32 untuk mengirim heartbeat live</td><td>-</td><td>Perangkat yang offline lama tampil konsisten sebagai <strong>Offline</strong> di kedua tab (tidak tertimpa data stale Firebase); hanya perangkat yang mengirim heartbeat live (<code>ping</code>/<code>nilai_ppm</code> berubah dalam 5 menit) yang tampil <strong>Online/Warning</strong> di kedua tab.</td><td></td><td></td></tr>
+</tbody></table>
+<h2>13. Logout &amp; Pembersihan Sesi (Pengguna &amp; Admin)</h2>
+<table><thead><tr><th>ID Test Case</th><th>Deskripsi / Skenario</th><th>Pra Kondisi</th><th>Langkah Pengujian</th><th>Data Pengujian</th><th>Hasil yang Diharapkan</th><th>Hasil Aktual</th><th>Status (Pass/Fail)</th></tr></thead><tbody>
+<tr><td>TC 13.1 (Happy Path)</td><td>Logout pengguna menghapus seluruh sesi aktif</td><td>Pengguna login di <code>/dashboard</code>, <code>/select-device</code>, <code>/onboarding</code>, atau <code>/profile</code></td><td>1. Klik tombol &quot;Keluar&quot; / &quot;Keluar dari Akun&quot;<br>2. Coba tekan tombol Back atau akses <code>/dashboard</code></td><td>-</td><td>Seluruh data sesi (<code>cs_user</code>, <code>cs_user_email</code>, <code>cs_user_token</code>, <code>cs_active_devices</code>, <code>cs_emergency_contacts</code>, dll.) terhapus bersih, pengguna diarahkan ke <code>/login</code>, dan akses kembali ke halaman terproteksi ditolak.</td><td></td><td></td></tr>
+<tr><td>TC 13.2 (Happy Path)</td><td>Logout admin menghapus token administrator</td><td>Admin login di <code>/admin/dashboard</code></td><td>1. Klik tombol &quot;Keluar&quot; di header Admin Dashboard<br>2. Coba akses ulang <code>/admin/dashboard</code></td><td>-</td><td><code>cs_admin_token</code> dan <code>cs_admin_email</code> terhapus, diarahkan ke <code>/admin</code>, dan akses ulang <code>/admin/dashboard</code> ditolak oleh <code>AdminGuard</code>.</td><td></td><td></td></tr>
+</tbody></table>
+</body></html>

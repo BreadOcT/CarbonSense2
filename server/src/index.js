@@ -412,7 +412,7 @@ app.post('/api/devices/bind', async (req, res) => {
 // Telemetry Endpoint (e.g. for IoT devices or web simulation to push data)
 app.post('/api/devices/telemetry', async (req, res) => {
   try {
-    const { id, ppm, status, skipFirebaseSync } = req.body;
+    const { id, ppm, mq135_ppm, mq4_ppm, status, skipFirebaseSync } = req.body;
 
     if (!id) {
       return res.status(400).json({ error: 'Device ID wajib dikirim.' });
@@ -435,28 +435,19 @@ app.post('/api/devices/telemetry', async (req, res) => {
 
     await device.save();
 
-    // Persist historical PPM reading to the database (TelemetryLog table)
+    // Persist every incoming non-offline telemetry reading directly without throttling
+    // (Interval filtering 30 min normal / 5 sec danger is applied on Chart & Log display)
     const numericPpm = ppm !== undefined && ppm !== '--' ? Number(ppm) : NaN;
     if (!isNaN(numericPpm) && status !== 'Offline') {
       try {
         const nowTs = Date.now();
-        const lastLog = await TelemetryLog.findOne({
-          where: { deviceId: id },
-          order: [['recordedAt', 'DESC']]
+        const effectiveStatus = status || device.status || 'Online';
+        await TelemetryLog.create({
+          deviceId: id,
+          ppm: Math.round(numericPpm),
+          status: effectiveStatus,
+          recordedAt: nowTs
         });
-        const isDuplicateBurst =
-          lastLog &&
-          nowTs - Number(lastLog.recordedAt) < 2000 &&
-          Number(lastLog.ppm) === Math.round(numericPpm);
-
-        if (!isDuplicateBurst) {
-          await TelemetryLog.create({
-            deviceId: id,
-            ppm: Math.round(numericPpm),
-            status: status || device.status || 'Online',
-            recordedAt: nowTs
-          });
-        }
       } catch (logErr) {
         console.error('Failed to persist telemetry log to database:', logErr.message);
       }
@@ -470,6 +461,8 @@ app.post('/api/devices/telemetry', async (req, res) => {
         // Fetch current data from Firebase RTDB to check for changes
         const currentRes = await fetch(`${dbUrl}/${id}.json`);
         let fbPpm = null;
+        let fbMq135 = null;
+        let fbMq4 = null;
         let fbStatus = null;
         let fbPing = 0;
 
@@ -477,6 +470,8 @@ app.post('/api/devices/telemetry', async (req, res) => {
           const fbData = await currentRes.json();
           if (fbData) {
             fbPpm = fbData.nilai_ppm !== undefined && fbData.nilai_ppm !== '--' ? Number(fbData.nilai_ppm) : null;
+            fbMq135 = fbData.mq135_ppm !== undefined && fbData.mq135_ppm !== '--' ? Number(fbData.mq135_ppm) : null;
+            fbMq4 = fbData.mq4_ppm !== undefined && fbData.mq4_ppm !== '--' ? Number(fbData.mq4_ppm) : null;
             fbStatus = fbData.status !== undefined ? fbData.status : null;
             fbPing = fbData.ping !== undefined ? Number(fbData.ping) : 0;
           }
@@ -484,10 +479,14 @@ app.post('/api/devices/telemetry', async (req, res) => {
 
         const ppmVal = ppm !== undefined && ppm !== '--' ? Number(ppm) : 0;
         const finalPpm = isNaN(ppmVal) ? 0 : ppmVal;
+        const parsedMq135 = mq135_ppm !== undefined && mq135_ppm !== '--' ? Number(mq135_ppm) : NaN;
+        const parsedMq4 = mq4_ppm !== undefined && mq4_ppm !== '--' ? Number(mq4_ppm) : NaN;
         const targetStatus = status || device.status || 'Online';
 
         // Check if the values in Firebase are already identical to the incoming values
-        const isIdentical = (fbPpm === finalPpm && fbStatus === targetStatus);
+        const mq135Same = isNaN(parsedMq135) || fbMq135 === parsedMq135;
+        const mq4Same = isNaN(parsedMq4) || fbMq4 === parsedMq4;
+        const isIdentical = fbPpm === finalPpm && mq135Same && mq4Same && fbStatus === targetStatus;
 
         if (isIdentical) {
           console.log(`Skipped syncing telemetry to Firebase RTDB for ${id} (values are already identical: PPM=${finalPpm}, Status=${targetStatus}).`);
@@ -509,6 +508,8 @@ app.post('/api/devices/telemetry', async (req, res) => {
             lastActive: 'Baru saja',
             ping: fbPing + 1
           };
+          if (!isNaN(parsedMq135)) payload.mq135_ppm = parsedMq135;
+          if (!isNaN(parsedMq4)) payload.mq4_ppm = parsedMq4;
 
           await fetch(`${dbUrl}/${id}.json`, {
             method: 'PATCH',

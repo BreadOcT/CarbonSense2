@@ -15,6 +15,7 @@ import EmergencyContactsModal, {
   sanitizeEmergencyContacts,
   saveEmergencyContactsLocally
 } from './components/EmergencyContactsModal';
+import GasAnomalyNotifier from './components/GasAnomalyNotifier';
 import { api } from './lib/api';
 
 // Gate that checks if logged-in user has emergency WhatsApp contacts configured.
@@ -70,6 +71,7 @@ function EmergencyContactGate({ email, children }: { email: string; children: Re
   return (
     <>
       {children}
+      <GasAnomalyNotifier email={email} />
       <EmergencyContactsModal
         isOpen={needsContact}
         email={email}
