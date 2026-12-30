@@ -74,6 +74,14 @@ export const TelemetryLog = sequelize.define('TelemetryLog', {
     type: DataTypes.INTEGER,
     allowNull: false
   },
+  mq135Ppm: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
+  mq4Ppm: {
+    type: DataTypes.INTEGER,
+    allowNull: true
+  },
   status: {
     type: DataTypes.STRING,
     defaultValue: 'Online'

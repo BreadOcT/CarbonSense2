@@ -473,7 +473,7 @@ export default function Dashboard() {
   const navMenuRef = useRef<HTMLDivElement>(null);
 
   const [historyRegistry, setHistoryRegistry] = useState<
-    Record<string, { timestamp: string; value: number }[]>
+    Record<string, { timestamp: string; value: number; mq135?: number | null; mq4?: number | null }[]>
   >({});
 
   const localHistory = historyRegistry[deviceId] || [];
@@ -795,7 +795,9 @@ export default function Dashboard() {
 
     const key = `cs_history_${deviceId}`;
     const saved = localStorage.getItem(key);
-    let localCached: { timestamp: string; value: number }[] = saved ? JSON.parse(saved) : [];
+    let localCached: { timestamp: string; value: number; mq135?: number | null; mq4?: number | null }[] = saved
+      ? JSON.parse(saved)
+      : [];
 
     // Keep up to 90 days of history for color-coded calendar visibility
     const ninetyDaysAgo = Date.now() - 90 * 24 * 60 * 60 * 1000;
@@ -817,11 +819,28 @@ export default function Dashboard() {
         if (!Array.isArray(dbLogs)) return;
         setHistoryRegistry(prev => {
           const existing = prev[deviceId] || [];
-          const mergedMap = new Map<string, { timestamp: string; value: number }>();
+          const mergedMap = new Map<
+            string,
+            { timestamp: string; value: number; mq135?: number | null; mq4?: number | null }
+          >();
           for (const item of [...dbLogs, ...existing]) {
             const tsKey = `${item.timestamp}_${item.value}`;
-            if (!mergedMap.has(tsKey)) {
-              mergedMap.set(tsKey, { timestamp: String(item.timestamp), value: Number(item.value) });
+            const cur = mergedMap.get(tsKey);
+            const nextMq135 = item.mq135 !== undefined && item.mq135 !== null ? Number(item.mq135) : null;
+            const nextMq4 = item.mq4 !== undefined && item.mq4 !== null ? Number(item.mq4) : null;
+            if (!cur) {
+              mergedMap.set(tsKey, {
+                timestamp: String(item.timestamp),
+                value: Number(item.value),
+                mq135: nextMq135,
+                mq4: nextMq4
+              });
+            } else {
+              mergedMap.set(tsKey, {
+                ...cur,
+                mq135: cur.mq135 ?? nextMq135,
+                mq4: cur.mq4 ?? nextMq4
+              });
             }
           }
           const merged = Array.from(mergedMap.values())
@@ -1065,7 +1084,12 @@ export default function Dashboard() {
             if (wasInitial && lastItem && Number(lastItem.value) === recordedVal && nowMs - lastTs < 3000) {
               return registry;
             }
-            const newEntry = { timestamp: String(nowMs), value: recordedVal };
+            const newEntry = {
+              timestamp: String(nowMs),
+              value: recordedVal,
+              mq135: ppmVal,
+              mq4: mq4Val
+            };
             const ninetyDaysAgo = nowMs - 90 * 24 * 60 * 60 * 1000;
             const updated = [...hist, newEntry]
               .filter(item => parseInt(item.timestamp, 10) > ninetyDaysAgo)
@@ -1302,7 +1326,7 @@ export default function Dashboard() {
       .filter(item => item && item.timestamp !== undefined && !isNaN(Number(item.value)))
       .sort((a, b) => parseInt(a.timestamp, 10) - parseInt(b.timestamp, 10));
 
-    const kept: { timestamp: string; value: number }[] = [];
+    const kept: { timestamp: string; value: number; mq135?: number | null; mq4?: number | null }[] = [];
     let lastKeptTs = 0;
     let lastKeptDanger = false;
 
@@ -1310,9 +1334,15 @@ export default function Dashboard() {
       const ts = parseInt(item.timestamp, 10);
       const val = Number(item.value);
       const isDanger = val > 1200;
+      const entry = {
+        timestamp: String(ts),
+        value: val,
+        mq135: item.mq135 !== undefined && item.mq135 !== null ? Number(item.mq135) : null,
+        mq4: item.mq4 !== undefined && item.mq4 !== null ? Number(item.mq4) : null
+      };
 
       if (kept.length === 0) {
-        kept.push({ timestamp: String(ts), value: val });
+        kept.push(entry);
         lastKeptTs = ts;
         lastKeptDanger = isDanger;
         continue;
@@ -1323,7 +1353,7 @@ export default function Dashboard() {
       const stateChanged = isDanger !== lastKeptDanger;
 
       if (stateChanged || elapsed >= requiredGap) {
-        kept.push({ timestamp: String(ts), value: val });
+        kept.push(entry);
         lastKeptTs = ts;
         lastKeptDanger = isDanger;
       }
@@ -1540,8 +1570,12 @@ export default function Dashboard() {
   // Export functions
   const exportToExcel = () => {
     const data = displayedHistory.map(item => ({
-      Waktu: new Date(parseInt(item.timestamp)).toLocaleString(),
-      'Kadar CO (ppm)': item.value,
+      Waktu: new Date(parseInt(item.timestamp)).toLocaleString('id-ID'),
+      'MQ-135 Kualitas Udara (PPM)':
+        item.mq135 !== undefined && item.mq135 !== null ? item.mq135 : '-',
+      'MQ-4 Gas LPG (PPM)':
+        item.mq4 !== undefined && item.mq4 !== null ? item.mq4 : '-',
+      'PPM Puncak (PPM)': item.value,
       Status: item.value < 700 ? 'Aman' : item.value <= 1200 ? 'Waspada' : 'Bahaya'
     }));
     const ws = XLSX.utils.json_to_sheet(data);
@@ -1564,7 +1598,9 @@ export default function Dashboard() {
 
     const tableData = displayedHistory.map(item => [
       new Date(parseInt(item.timestamp)).toLocaleString('id-ID'),
-      `${item.value} ppm`,
+      item.mq135 !== undefined && item.mq135 !== null ? `${item.mq135} PPM` : '-',
+      item.mq4 !== undefined && item.mq4 !== null ? `${item.mq4} PPM` : '-',
+      `${item.value} PPM`,
       item.value < 700
         ? 'Aman (Normal)'
         : item.value <= 1200
@@ -1574,13 +1610,13 @@ export default function Dashboard() {
 
     autoTable(doc, {
       startY: 50,
-      head: [['Waktu Pencatatan', 'Kadar PPM', 'Status Keamanan']],
+      head: [['Waktu Pencatatan', 'MQ-135 (Udara)', 'MQ-4 (LPG)', 'PPM Puncak', 'Status Keamanan']],
       body: tableData,
       theme: 'grid',
       headStyles: { fillColor: [2, 132, 199], textColor: 255 },
-      styles: { fontSize: 9 },
+      styles: { fontSize: 8.5 },
       didDrawCell: (data: any) => {
-        if (data.section === 'body' && data.column.index === 2) {
+        if (data.section === 'body' && data.column.index === 4) {
           const txt = data.cell.text[0];
           if (txt.includes('Bahaya')) doc.setTextColor(220, 38, 38);
           else if (txt.includes('Waspada')) doc.setTextColor(234, 88, 12);
@@ -3557,19 +3593,49 @@ export default function Dashboard() {
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span
-                                className={`text-lg font-extrabold font-mono ${
-                                  isItemDanger
-                                    ? 'text-[#DC2626]'
-                                    : isItemWarn
-                                    ? 'text-[#EA580C]'
-                                    : 'text-[#16A34A]'
-                                }`}
-                              >
-                                {item.value} PPM
-                              </span>
-                              <span className="text-[11px] text-[#475569]">
+                            <div className="flex items-start justify-between gap-2">
+                              {item.mq135 !== undefined && item.mq135 !== null ||
+                              (item.mq4 !== undefined && item.mq4 !== null) ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold font-mono border ${
+                                      (item.mq135 ?? 0) > 1200
+                                        ? 'bg-[#FEE2E2] text-[#DC2626] border-[#DC2626]/30'
+                                        : (item.mq135 ?? 0) >= 700
+                                        ? 'bg-[#FFEDD5] text-[#EA580C] border-[#EA580C]/30'
+                                        : 'bg-[#F0F9FF] text-[#0284C7] border-[#BAE6FD]'
+                                    }`}
+                                  >
+                                    <span className="text-[10px] font-sans opacity-80">MQ-135:</span>
+                                    {item.mq135 !== undefined && item.mq135 !== null ? `${item.mq135} PPM` : '--'}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold font-mono border ${
+                                      (item.mq4 ?? 0) > 1200
+                                        ? 'bg-[#FEE2E2] text-[#DC2626] border-[#DC2626]/30'
+                                        : (item.mq4 ?? 0) >= 700
+                                        ? 'bg-[#FFEDD5] text-[#EA580C] border-[#EA580C]/30'
+                                        : 'bg-[#FFF7ED] text-[#C2410C] border-[#FED7AA]'
+                                    }`}
+                                  >
+                                    <span className="text-[10px] font-sans opacity-80">MQ-4:</span>
+                                    {item.mq4 !== undefined && item.mq4 !== null ? `${item.mq4} PPM` : '--'}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span
+                                  className={`text-lg font-extrabold font-mono ${
+                                    isItemDanger
+                                      ? 'text-[#DC2626]'
+                                      : isItemWarn
+                                      ? 'text-[#EA580C]'
+                                      : 'text-[#16A34A]'
+                                  }`}
+                                >
+                                  {item.value} PPM
+                                </span>
+                              )}
+                              <span className="text-[11px] text-[#475569] shrink-0">
                                 Batas: <strong className="font-mono">1200</strong> •{' '}
                                 <span
                                   className={`font-bold ${
@@ -3625,16 +3691,60 @@ export default function Dashboard() {
                               <td className="py-3 px-4 font-mono text-[11px] text-[#475569]">
                                 {formattedDate} {formattedTime}
                               </td>
-                              <td
-                                className={`py-3 px-4 font-bold ${
-                                  isItemDanger
-                                    ? 'text-[#DC2626]'
-                                    : isItemWarn
-                                    ? 'text-[#EA580C]'
-                                    : 'text-[#16A34A]'
-                                }`}
-                              >
-                                {item.value} PPM
+                              <td className="py-3 px-4">
+                                {(item.mq135 !== undefined && item.mq135 !== null) ||
+                                (item.mq4 !== undefined && item.mq4 !== null) ? (
+                                  <div className="flex flex-col gap-1">
+                                    <div className="flex items-center gap-1.5 text-[11px]">
+                                      <span className="px-1.5 py-0.5 rounded bg-[#E0F2FE] text-[#0369A1] font-bold text-[10px]">
+                                        MQ-135
+                                      </span>
+                                      <span
+                                        className={`font-bold font-mono ${
+                                          (item.mq135 ?? 0) > 1200
+                                            ? 'text-[#DC2626]'
+                                            : (item.mq135 ?? 0) >= 700
+                                            ? 'text-[#EA580C]'
+                                            : 'text-[#16A34A]'
+                                        }`}
+                                      >
+                                        {item.mq135 !== undefined && item.mq135 !== null
+                                          ? `${item.mq135} PPM`
+                                          : '--'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 text-[11px]">
+                                      <span className="px-1.5 py-0.5 rounded bg-[#FFEDD5] text-[#C2410C] font-bold text-[10px]">
+                                        MQ-4
+                                      </span>
+                                      <span
+                                        className={`font-bold font-mono ${
+                                          (item.mq4 ?? 0) > 1200
+                                            ? 'text-[#DC2626]'
+                                            : (item.mq4 ?? 0) >= 700
+                                            ? 'text-[#EA580C]'
+                                            : 'text-[#16A34A]'
+                                        }`}
+                                      >
+                                        {item.mq4 !== undefined && item.mq4 !== null
+                                          ? `${item.mq4} PPM`
+                                          : '--'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span
+                                    className={`font-bold font-mono ${
+                                      isItemDanger
+                                        ? 'text-[#DC2626]'
+                                        : isItemWarn
+                                        ? 'text-[#EA580C]'
+                                        : 'text-[#16A34A]'
+                                    }`}
+                                  >
+                                    {item.value} PPM
+                                  </span>
+                                )}
                               </td>
                               <td className="py-3 px-4 font-mono text-[#475569]">1200 PPM</td>
                               <td className="py-3 px-4">

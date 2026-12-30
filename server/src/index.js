@@ -438,6 +438,14 @@ app.post('/api/devices/telemetry', async (req, res) => {
     // Persist every incoming non-offline telemetry reading directly without throttling
     // (Interval filtering 30 min normal / 5 sec danger is applied on Chart & Log display)
     const numericPpm = ppm !== undefined && ppm !== '--' ? Number(ppm) : NaN;
+    const parsedLogMq135 =
+      mq135_ppm !== undefined && mq135_ppm !== null && mq135_ppm !== '--' && !isNaN(Number(mq135_ppm))
+        ? Math.round(Number(mq135_ppm))
+        : null;
+    const parsedLogMq4 =
+      mq4_ppm !== undefined && mq4_ppm !== null && mq4_ppm !== '--' && !isNaN(Number(mq4_ppm))
+        ? Math.round(Number(mq4_ppm))
+        : null;
     if (!isNaN(numericPpm) && status !== 'Offline') {
       try {
         const nowTs = Date.now();
@@ -445,6 +453,8 @@ app.post('/api/devices/telemetry', async (req, res) => {
         await TelemetryLog.create({
           deviceId: id,
           ppm: Math.round(numericPpm),
+          mq135Ppm: parsedLogMq135,
+          mq4Ppm: parsedLogMq4,
           status: effectiveStatus,
           recordedAt: nowTs
         });
@@ -547,6 +557,8 @@ app.get('/api/devices/:id/history', async (req, res) => {
     const formatted = logs.reverse().map(l => ({
       timestamp: String(l.recordedAt),
       value: Number(l.ppm),
+      mq135: l.mq135Ppm !== undefined && l.mq135Ppm !== null ? Number(l.mq135Ppm) : null,
+      mq4: l.mq4Ppm !== undefined && l.mq4Ppm !== null ? Number(l.mq4Ppm) : null,
       status: l.status
     }));
 
