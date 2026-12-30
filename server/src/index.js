@@ -914,7 +914,8 @@ app.post('/api/device-orders/:id/reject', async (req, res) => {
 app.post('/api/ai/recommendation', async (req, res) => {
   try {
     const { question, profile, carbonLevel, type, isOffline, chatHistory } = req.body;
-    const deepseekKey = process.env.VITE_DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY;
+    const rawDeepseekKey = process.env.VITE_DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY || '';
+    const deepseekKey = rawDeepseekKey.trim().replace(/^["']|["']$/g, '');
 
     if (!deepseekKey) {
       return res.status(500).json({ error: 'API Key DeepSeek tidak terkonfigurasi di server.' });
